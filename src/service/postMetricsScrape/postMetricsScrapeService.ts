@@ -494,31 +494,34 @@ export async function enterMetricsByHand(
     return { ok: false, status: 400, message: 'Every count must be a whole number of 0 or more' };
   }
   const capturedAt = input.now ?? new Date();
+  const last = await lastSnapshot(store, row.postUrl);
+  // Numbers from the creator's connected account are real; never replace them.
+  const scraped = last?.source === 'brightdata' ? last : null;
 
   if (row.metricsScrapeStatus !== 'FAILED') {
-    const last = await lastSnapshot(store, row.postUrl);
-    // Numbers from the creator's connected account are real; never replace them.
-    if (!last || last.source !== 'brightdata') {
+    if (!scraped) {
       return { ok: false, status: 409, message: 'Only scraped numbers can be edited by hand' };
     }
     const metrics: PostMetrics = {
-      views: input.metrics.views ?? last.views,
-      likes: input.metrics.likes ?? last.likes,
-      comments: input.metrics.comments ?? last.comments,
-      shares: input.metrics.shares ?? last.shares,
-      saved: input.metrics.saved ?? last.saved,
+      views: input.metrics.views ?? scraped.views,
+      likes: input.metrics.likes ?? scraped.likes,
+      comments: input.metrics.comments ?? scraped.comments,
+      shares: input.metrics.shares ?? scraped.shares,
+      saved: input.metrics.saved ?? scraped.saved,
     };
     const manual = { by: input.adminId, at: capturedAt.toISOString(), entered: input.metrics };
     // A scraped post keeps its raw item, where the caption is read from.
-    await writeSnapshot(store, row, metrics, { ...(last.rawMetrics as object), manual }, capturedAt);
+    await writeSnapshot(store, row, metrics, { ...(scraped.rawMetrics as object), manual }, capturedAt);
     return { ok: true, complete: true, metrics };
   }
 
   const failure = row.metricsScrapeFailure as ScrapeFailure | null;
   const isInstagram = row.platform !== 'TikTok';
-  const partial = failure?.partial ?? null;
+  // A failed rescrape of a post scraped before: analytics shows that snapshot, so the admin
+  // enters only what it is missing.
+  const base = failure?.partial ?? scraped;
   const entered: ManualMetricsInput = { ...failure?.entered, ...Object.fromEntries(given) };
-  const pick = (key: keyof PostMetrics) => entered[key] ?? partial?.[key];
+  const pick = (key: keyof PostMetrics) => entered[key] ?? base?.[key];
 
   const required: (keyof PostMetrics)[] = ['views', 'likes', 'comments', ...(isInstagram ? [] : ['shares' as const])];
   if (!required.every((key) => isCount(pick(key)))) {
@@ -542,6 +545,7 @@ export async function enterMetricsByHand(
     row,
     metrics,
     {
+      ...(scraped?.rawMetrics as object),
       manual: { by: input.adminId, at: capturedAt.toISOString(), entered },
       failure: row.metricsScrapeFailure,
     },
