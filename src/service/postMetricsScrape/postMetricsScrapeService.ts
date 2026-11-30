@@ -498,12 +498,16 @@ export async function enterMetricsByHand(
   }
 
   const failed = row.metricsScrapeStatus === 'FAILED';
-  const last = failed ? null : await lastSnapshot(store, row.postUrl);
+  const last = await lastSnapshot(store, row.postUrl);
+  const scraped = last?.source === 'brightdata' ? last : null;
   // Numbers from the creator's connected account are real; never replace them.
-  if (!failed && last?.source !== 'brightdata') {
+  if (!failed && !scraped) {
     return { ok: false, status: 409, message: 'Only scraped numbers can be edited by hand' };
   }
-  const base = failed ? ((row.metricsScrapeFailure as ScrapeFailure | null)?.partial ?? null) : last;
+  // A failed rescrape of a post scraped before: analytics shows that snapshot, so the admin
+  // enters only what it is missing.
+  const partial = (row.metricsScrapeFailure as ScrapeFailure | null)?.partial ?? null;
+  const base = failed ? (partial ?? scraped) : scraped;
   const pick = (key: keyof PostMetrics) => input.metrics[key] ?? base?.[key];
   const metrics = {
     views: pick('views'),
@@ -523,7 +527,7 @@ export async function enterMetricsByHand(
     row,
     metrics as PostMetrics,
     // A scraped post keeps its raw item, where the caption is read from.
-    failed ? { manual, failure: row.metricsScrapeFailure } : { ...(last!.rawMetrics as object), manual },
+    { ...(scraped?.rawMetrics as object), manual, ...(failed && { failure: row.metricsScrapeFailure }) },
     capturedAt,
   );
   await store.submissionPostingUrl.updateMany({
