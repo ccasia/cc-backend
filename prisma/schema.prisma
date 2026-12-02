@@ -54,6 +54,8 @@ model User {
   bookMarkedBy                      BookMarkCreator[]                  @relation("BookMarkCreatorTarget")
   bookMarkCreator                   BookMarkCreator[]                  @relation("BookMarkCreatorOwner")
   bookMarkCreatorLists              BookMarkCreatorList[]
+  sourcingLists                     SourcingList[]
+  sourcingMessageLogs               SourcingMessageLog[]
   bugs                              Bugs[]
   campaignCreationDrafts            CampaignCreationDraft[]
   campaignCreationDraftUploadLeases CampaignCreationDraftUploadLease[]
@@ -3295,4 +3297,97 @@ model ArchetypeQuizPushLog {
   recipients Int?
   createdAt  DateTime  @default(now())
   sentAt     DateTime?
+}
+
+// ─── Sourcing Tool (Meta Creator Marketplace) ─────────────────────────────────
+
+/// A snapshot of an external creator found via Meta's Creator Discovery API.
+/// These creators are NOT platform users — they live outside Cult Creative
+/// until they sign up. The snapshot keeps the tool usable between searches and
+/// survives Meta's short-lived profile_picture_url by storing search-time data.
+model SourcedCreator {
+  id                String                @id @default(cuid())
+  /// Instagram ID from the Discovery API. Stable per creator.
+  igCreatorId       String                @unique
+  username          String?
+  platform          SocialPlatform        @default(instagram)
+  biography         String?
+  country           String?
+  gender            String?
+  ageBucket         String?
+  isVerified        Boolean?
+  onboardedStatus   String?
+  profilePictureUrl String?
+  portfolioUrl      String?
+  email             String?
+  category          String?
+  badges            Json?
+  followers         Int?
+  /// Averages over the creator's recent media (likes/views per post) and the
+  /// derived engagement rate in percent: (likes+comments+shares)/post ÷
+  /// followers × 100. Computed whenever a Discovery payload carries media —
+  /// always in mock mode, after a profile detail lookup on the live API.
+  avgLikes          Int?
+  avgViews          Int?
+  engagementRate    Float?
+  /// Messaging ID from Discovery. Null when the creator cannot be messaged
+  /// (not onboarded, >250k followers, or opted out).
+  messagingId       String?
+  /// Raw Discovery API payload from the latest refresh, for fields we don't column-ize.
+  rawProfile        Json?
+  lastRefreshedAt   DateTime              @default(now())
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+  shortlistEntries  SourcingListCreator[]
+  messageLogs       SourcingMessageLog[]
+
+  @@index([username])
+  @@index([platform])
+}
+
+/// A named shortlist of sourced creators, owned by one admin.
+model SourcingList {
+  id        String                @id @default(cuid())
+  userId    String
+  name      String
+  createdAt DateTime              @default(now())
+  updatedAt DateTime              @updatedAt
+  user      User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  creators  SourcingListCreator[]
+
+  @@unique([userId, name])
+  @@index([userId])
+}
+
+model SourcingListCreator {
+  id               String         @id @default(cuid())
+  listId           String
+  sourcedCreatorId String
+  createdAt        DateTime       @default(now())
+  list             SourcingList   @relation(fields: [listId], references: [id], onDelete: Cascade)
+  creator          SourcedCreator @relation(fields: [sourcedCreatorId], references: [id], onDelete: Cascade)
+
+  @@unique([listId, sourcedCreatorId])
+  @@index([sourcedCreatorId])
+}
+
+/// One row per partnership message sent through the Creator Messaging API.
+/// Meta allows 2 outreach messages per creator per 30 days and 250 unique
+/// creators per 24h — this log lets us warn admins before Meta rejects.
+model SourcingMessageLog {
+  id               String         @id @default(cuid())
+  sourcedCreatorId String
+  sentByUserId     String
+  /// Meta message id (mid.xxxxx) returned by the Send API.
+  metaMessageId    String?
+  text             String?
+  attachmentType   String?
+  attachmentUrl    String?
+  createdAt        DateTime       @default(now())
+  creator          SourcedCreator @relation(fields: [sourcedCreatorId], references: [id], onDelete: Cascade)
+  sentBy           User           @relation(fields: [sentByUserId], references: [id])
+
+  @@index([sourcedCreatorId, createdAt])
+  @@index([sentByUserId])
+  @@index([createdAt])
 }
