@@ -15,7 +15,7 @@ import {
 } from '@services/guestProfileExtraction/pendingPitchMetrics';
 import { withScrapedEvidence } from '@services/guestProfileExtraction/selectedPostStats';
 import { resolveLiveRowTier } from '@services/creditTierService';
-import { SocialPlatform } from '@prisma/client';
+import { PitchStatus, SocialPlatform } from '@prisma/client';
 import dayjs from 'dayjs';
 
 import { saveNotification } from './notificationController';
@@ -31,7 +31,7 @@ import { deleteCreatorReceipts, deleteReceiptFiles } from '@/src/modules/reimbur
 import { prisma } from '@/src/prisma/prisma';
 import { syncCampaignCreditCounters } from '@modules/campaign/agreement/agreement.service';
 
-const LATEST_SCRAPE_EVIDENCE = {
+export const LATEST_SCRAPE_EVIDENCE = {
   guestCreatorMetricAudits: {
     orderBy: { createdAt: 'desc' as const },
     take: 1,
@@ -132,7 +132,7 @@ const getEntityFromSubmissionType = (submissionType: string, userRole?: 'admin' 
   return baseEntity; // Fallback to generic entities
 };
 
-const normalizePitchStatusForV4 = (pitch: any): string | null => {
+export const normalizePitchStatusForV4 = (pitch: any): string | null => {
   const originalStatus: string | null = pitch?.status ?? null;
   const submissionVersion: string | undefined = pitch?.campaign?.submissionVersion;
 
@@ -642,6 +642,12 @@ export const rejectPitchByAdmin = async (req: Request, res: Response) => {
 };
 
 // New Flow: Client approves pitch
+// Statuses a client can still decide on. The writes below check them in the same statement,
+// so a client deciding in the platform and an approver deciding on the sheet link at the same
+// moment can't both win (the second gets 409).
+const CLIENT_DECIDABLE: PitchStatus[] = ['SENT_TO_CLIENT', 'INVITED', 'AWAITING_APPROVAL'];
+const ALREADY_DECIDED = 'This creator was just decided by someone else. Refresh to see the latest.';
+
 export const approvePitchByClient = async (req: Request, res: Response) => {
   const { pitchId } = req.params;
   const clientId = req.userId;
@@ -720,14 +726,15 @@ export const approvePitchByClient = async (req: Request, res: Response) => {
       }
     }
 
-    await prisma.pitch.update({
-      where: { id: pitchId },
+    const claimed = await prisma.pitch.updateMany({
+      where: { id: pitchId, status: { in: CLIENT_DECIDABLE } },
       data: {
         status: 'APPROVED',
         approvedByClientId: clientId,
         completedAt: new Date().toISOString(),
       },
     });
+    if (claimed.count === 0) return res.status(409).json({ message: ALREADY_DECIDED });
 
     // See approvePitchByAdmin: a synthesized shortlist entry is not a pitch.
     if (pitch.type !== 'shortlisted') {
@@ -1043,8 +1050,8 @@ export const rejectPitchByClient = async (req: Request, res: Response) => {
     }
 
     // Update pitch status to rejected
-    await prisma.pitch.update({
-      where: { id: pitchId },
+    const claimed = await prisma.pitch.updateMany({
+      where: { id: pitchId, status: { in: CLIENT_DECIDABLE } },
       data: {
         status: 'REJECTED',
         rejectedByClientId: clientId,
@@ -1053,6 +1060,7 @@ export const rejectPitchByClient = async (req: Request, res: Response) => {
         completedAt: new Date().toISOString(),
       },
     });
+    if (claimed.count === 0) return res.status(409).json({ message: ALREADY_DECIDED });
 
     // Remove creator from campaign
     await prisma.shortListedCreator.deleteMany({
@@ -1328,8 +1336,8 @@ export const maybePitchByClient = async (req: Request, res: Response) => {
       }
     }
 
-    await prisma.pitch.update({
-      where: { id: pitchId },
+    const claimed = await prisma.pitch.updateMany({
+      where: { id: pitchId, status: { in: CLIENT_DECIDABLE } },
       data: {
         status: 'MAYBE',
         maybeByClientId: clientId,
@@ -1338,6 +1346,7 @@ export const maybePitchByClient = async (req: Request, res: Response) => {
         completedAt: new Date().toISOString(),
       },
     });
+    if (claimed.count === 0) return res.status(409).json({ message: ALREADY_DECIDED });
 
     // Create notification for creator
     await prisma.notification.create({
