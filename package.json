@@ -32,7 +32,8 @@
     "run-engagement-worker": "npx tsx src/helper/engagementExtractionWorker",
     "backfill-discovery-profiles": "ts-node -r tsconfig-paths/register src/scripts/backfillCreatorDiscoveryProfiles.ts",
     "verify-discovery-profiles": "ts-node -r tsconfig-paths/register src/scripts/verifyDiscoveryProfileLifecycle.ts",
-    "check-discovery-samples": "ts-node -r tsconfig-paths/register src/scripts/checkDiscoveryProfiles.ts"
+    "check-discovery-samples": "ts-node -r tsconfig-paths/register src/scripts/checkDiscoveryProfiles.ts",
+    "sync-followers": "npx tsx src/scripts/syncCreatorFollowers.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.10.0",

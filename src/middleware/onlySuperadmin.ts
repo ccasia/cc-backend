@@ -91,6 +91,21 @@ export const isBdOrSuperadmin = async (req: Request, res: Response, next: NextFu
   }
 };
 
+/** Superadmins only: role superadmin, or admin mode god/advanced. Unlike isSuperAdmin, 'normal' mode is refused. */
+export const isStrictSuperAdmin = async (req: Request, res: Response, next: NextFunction) => {
+  if (!req.userId) return res.status(401).json({ message: 'Unauthorized' });
+
+  try {
+    const user = await getUser(req.userId);
+    const allowed = user?.role === 'superadmin' || ['god', 'advanced'].includes(user?.admin?.mode || '');
+    if (!allowed) return res.status(403).json({ message: 'Access denied. Superadmin role required.' });
+  } catch (error) {
+    return res.status(400).json({ message: error });
+  }
+
+  return next();
+};
+
 export const isAnyAdmin = async (req: Request, res: Response, next: NextFunction) => {
   if (!req.userId) return res.status(401).json({ message: 'Unauthorized' });
 

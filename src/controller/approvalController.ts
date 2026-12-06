@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import jwt, { Secret } from 'jsonwebtoken';
 import { Request, Response } from 'express';
-import { Prisma } from '@prisma/client';
+import { PitchStatus, Prisma } from '@prisma/client';
 import { sendCreatorApprovalListEmail, type ApprovalListEmailCreatorRow } from '@configs/nodemailer.config';
 import { getIo } from '../config/socket';
 import { awardXp, onShortlisted, progressAchievement } from '@/src/modules/gamification';
@@ -594,6 +594,76 @@ export const getApprovalRequest = async (req: Request, res: Response) => {
 };
 
 // PATCH /api/approval-requests/:token/creators/:pitchId
+/**
+ * What an external approver's decision does to a pitch, inside the caller's transaction:
+ * sets the pitch status (and client-visible note), and on approve sets up the shortlist,
+ * agreement and submissions and awards XP. Returns the shortlist event to fire after commit.
+ * Shared by the client approval link and the admin Master List Sheet approval link.
+ */
+/** Thrown when another request decided the pitch first (e.g. a double click or two approvers). */
+export class ApproverDecisionConflictError extends Error {
+  constructor() {
+    super('This creator has already been decided.');
+  }
+}
+
+export const applyApproverDecisionTx = async (
+  tx: Prisma.TransactionClient,
+  {
+    pitchId,
+    pitchStatus,
+    action,
+    comment,
+    fromStatuses,
+  }: {
+    pitchId: string;
+    pitchStatus: 'APPROVED' | 'REJECTED' | 'MAYBE';
+    action: string;
+    comment: string | null;
+    // Statuses the pitch must still be in for this decision to apply
+    fromStatuses: PitchStatus[];
+  },
+) => {
+  // Check and update in one statement. Concurrent requests on the same pitch queue on the row
+  // lock; once the first commits, the rest no longer match and stop here, so the approval setup
+  // (shortlist, agreement, XP) runs exactly once.
+  const claimed = await tx.pitch.updateMany({
+    where: { id: pitchId, status: { in: fromStatuses } },
+    data: {
+      status: pitchStatus,
+      ...(comment !== null && { clientVisibleApprovalNote: comment }),
+    },
+  });
+  if (claimed.count === 0) throw new ApproverDecisionConflictError();
+
+  const updatedPitch = await tx.pitch.findUniqueOrThrow({
+    where: { id: pitchId },
+    select: { type: true, userId: true, campaignId: true },
+  });
+
+  if (action !== 'approve') return null;
+
+  const event = await ensureApprovedCreatorCampaignSetup(tx, pitchId);
+
+  // A synthesized shortlist entry is not a pitch the creator wrote.
+  if (updatedPitch.type !== 'shortlisted') {
+    await awardXp({
+      userId: updatedPitch.userId,
+      actionCode: 'pitch_approved',
+      sourceId: updatedPitch.campaignId,
+      tx,
+    });
+    await progressAchievement({
+      userId: updatedPitch.userId,
+      code: 'in-demand',
+      sourceId: updatedPitch.campaignId,
+      tx,
+    });
+  }
+
+  return event;
+};
+
 export const actionApprovalCreator = async (req: Request, res: Response) => {
   const { token, pitchId } = req.params;
   const { action, comment } = req.body;
@@ -648,37 +718,13 @@ export const actionApprovalCreator = async (req: Request, res: Response) => {
             ...(commentToStore !== null && { comment: commentToStore }),
           },
         });
-        const updatedPitch = await tx.pitch.update({
-          where: { id: pitchId },
-          data: {
-            status: pitchStatus,
-            ...(commentToStore !== null && { clientVisibleApprovalNote: commentToStore }),
-          },
+        return applyApproverDecisionTx(tx, {
+          pitchId,
+          pitchStatus,
+          action,
+          comment: commentToStore,
+          fromStatuses: ['AWAITING_APPROVAL'],
         });
-
-        if (action === 'approve') {
-          const event = await ensureApprovedCreatorCampaignSetup(tx, pitchId);
-
-          // A synthesized shortlist entry is not a pitch the creator wrote.
-          if (updatedPitch.type !== 'shortlisted') {
-            await awardXp({
-              userId: updatedPitch.userId,
-              actionCode: 'pitch_approved',
-              sourceId: updatedPitch.campaignId,
-              tx,
-            });
-            await progressAchievement({
-              userId: updatedPitch.userId,
-              code: 'in-demand',
-              sourceId: updatedPitch.campaignId,
-              tx,
-            });
-          }
-
-          return event;
-        }
-
-        return null;
       });
 
       if (shortlistEvent) {
@@ -787,6 +833,10 @@ export const actionApprovalCreator = async (req: Request, res: Response) => {
       approverNeedsSetup: approvalRequest.inviteToken !== null,
     });
   } catch (error) {
+    // Lost a race with another decision on the same creator: tell them, don't 500.
+    if (error instanceof ApproverDecisionConflictError) {
+      return res.status(409).json({ message: error.message });
+    }
     console.error('Error actioning approval creator:', error);
     return res.status(500).json({ message: 'Error processing action' });
   }

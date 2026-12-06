@@ -793,6 +793,9 @@ model Campaign {
   video                         Video[]
   creatorNotes                  CreatorNote[]
   creatorNoteReadStates         CreatorNoteReadState[]
+  sheetOptions                  CampaignSheetOption[]
+  sheetValues                   CampaignSheetValue[]
+  sheetApprovalLinks            SheetApprovalLink[]
   featuredVideos                CampaignFeaturedVideo[]
   insightOcrResults             InsightOcrResult[]
 }
@@ -3221,6 +3224,93 @@ enum AppPlatform {
   ANDROID
 }
 
+// Admin-created public link to the Master List Sheet for a client to approve / reject / maybe a
+// chosen set of creators. The visitor types their approver name + email on the page; each
+// decision is recorded in SheetApprovalAction. Only a hash of the token is used for lookup.
+model SheetApprovalLink {
+  id             String                   @id @default(cuid())
+  tokenHash      String                   @unique
+  // Encrypted copy of the token so admins can copy the link again later
+  tokenEncrypted Json
+  campaignId     String
+  createdById    String
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  createdAt      DateTime                 @default(now())
+  campaign       Campaign                 @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  pitches        SheetApprovalLinkPitch[]
+  actions        SheetApprovalAction[]
+
+  @@index([campaignId])
+}
+
+// Which creators a link was sent for. pitchId is deliberately not a foreign key: withdrawing a
+// creator deletes their pitch, and the link's record of who it was sent to should stay.
+model SheetApprovalLinkPitch {
+  id      String            @id @default(cuid())
+  linkId  String
+  pitchId String
+  link    SheetApprovalLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+
+  @@unique([linkId, pitchId])
+  @@index([pitchId])
+}
+
+model SheetApprovalAction {
+  id            String            @id @default(cuid())
+  linkId        String
+  pitchId       String
+  // approve | reject | maybe
+  action        String
+  approverName  String
+  approverEmail String
+  comment       String?
+  createdAt     DateTime          @default(now())
+  link          SheetApprovalLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+
+  @@index([linkId])
+  @@index([pitchId])
+}
+
+// Master List Sheet columns whose options admins define per campaign.
+enum SheetColumn {
+  ANGLE
+  RECIPE
+}
+
+// One selectable option of a sheet column on a campaign (e.g. Angle: "Unboxing").
+model CampaignSheetOption {
+  id         String               @id @default(cuid())
+  campaignId String
+  column     SheetColumn
+  label      String
+  color      String
+  order      Int                  @default(0)
+  createdAt  DateTime             @default(now())
+  updatedAt  DateTime             @updatedAt
+  campaign   Campaign             @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  values     CampaignSheetValue[]
+
+  @@unique([campaignId, column, label])
+  @@index([campaignId])
+}
+
+// The option picked for one creator in one sheet column. Deleting the option clears these.
+model CampaignSheetValue {
+  id          String              @id @default(cuid())
+  campaignId  String
+  userId      String
+  column      SheetColumn
+  optionId    String
+  updatedById String?
+  updatedAt   DateTime            @updatedAt
+  campaign    Campaign            @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  option      CampaignSheetOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, userId, column])
+  @@index([campaignId])
+}
+
 enum ReimbursementStatus {
   DRAFT
   PENDING_REVIEW
@@ -3230,20 +3320,24 @@ enum ReimbursementStatus {
 
 // Admin-only note threads per creator on a campaign. Never exposed to clients or creators.
 model CreatorNote {
-  id         String    @id @default(cuid())
-  campaignId String
-  creatorId  String
-  authorId   String
-  text       String
-  mentions   String[]  @default([])
-  isPinned   Boolean   @default(false)
-  pinnedAt   DateTime?
-  pinnedById String?
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
-  campaign   Campaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
-  creator    User      @relation("CreatorNoteCreator", fields: [creatorId], references: [id], onDelete: Cascade)
-  author     User      @relation("CreatorNoteAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  id               String    @id @default(cuid())
+  campaignId       String
+  creatorId        String
+  // Null for comments left through an admin approval link (the visitor has no account);
+  // those carry the name / email the visitor typed instead.
+  authorId         String?
+  guestAuthorName  String?
+  guestAuthorEmail String?
+  text             String
+  mentions         String[]  @default([])
+  isPinned         Boolean   @default(false)
+  pinnedAt         DateTime?
+  pinnedById       String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  campaign         Campaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  creator          User      @relation("CreatorNoteCreator", fields: [creatorId], references: [id], onDelete: Cascade)
+  author           User?     @relation("CreatorNoteAuthor", fields: [authorId], references: [id], onDelete: Cascade)
 
   @@index([campaignId, creatorId, createdAt])
 }
