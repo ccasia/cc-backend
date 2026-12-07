@@ -243,11 +243,25 @@ export const createAdmin = async (req: Request, res: Response) => {
 
 export const updateAdminInformation = async (req: Request, res: Response) => {
   const photo = (req?.files as any)?.photoUrl;
+  const { inviteToken, data } = req.body;
+
+  if (typeof inviteToken !== 'string' || !inviteToken) {
+    return res.status(401).json({ message: 'Invite token is required' });
+  }
+
   try {
-    const result = await updateNewAdmin(req.body, photo);
-    res.status(200).json({ message: 'Successfully updated', result });
-  } catch (error) {
-    res.status(404).send(error);
+    const admin = await prisma.admin.findUnique({ where: { inviteToken } });
+    if (!admin) return res.status(401).json({ message: 'Invite link is invalid or already used' });
+
+    jwt.verify(inviteToken, process.env.SESSION_SECRET as Secret);
+
+    await updateNewAdmin({ data, userId: admin.userId }, photo);
+    return res.status(200).json({ message: 'Successfully updated' });
+  } catch (error: any) {
+    if (error?.name === 'TokenExpiredError') {
+      return res.status(401).json({ message: 'Invite link has expired' });
+    }
+    return res.status(400).json({ message: 'Could not complete registration' });
   }
 };
 
