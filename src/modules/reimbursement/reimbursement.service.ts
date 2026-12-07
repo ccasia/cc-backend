@@ -57,6 +57,10 @@ const agreementInclude = {
   user: { select: { id: true, name: true } },
 };
 
+const agreementLabel = (round: number) => (round > 1 ? ` (Agreement ${round})` : '');
+
+const receiptReference = (agreementId: string, order: number) => `RB-${agreementId.slice(-4).toUpperCase()}-${order}`;
+
 const getAgreementOrThrow = async (agreementId: string) => {
   const agreement = await prisma.creatorAgreement.findUnique({
     where: { id: agreementId },
@@ -242,7 +246,16 @@ const createReimbursementInvoice = async (agreementId: string, parentInvoiceId: 
     }`,
     agreement.campaignId,
     undefined,
-    adminId,
+    undefined,
+    {
+      event: 'invoice_generated',
+      invoiceId: invoice.id,
+      invoiceNumber: invoice.invoiceNumber,
+      creatorId: agreement.userId,
+      round: agreement.round,
+      invoiceType: 'REIMBURSEMENT',
+      ...(adminId && { triggeredById: adminId }),
+    },
   );
 
   const notification = await saveNotification({
@@ -455,7 +468,7 @@ export const getReimbursements = async (campaignId: string, userId?: string) => 
     billed: isBilled(agreement),
     receipts: agreement.reimbursementReceipts.map((receipt) => ({
       ...receipt,
-      reference: `RB-${agreement.id.slice(-4).toUpperCase()}-${receipt.order}`,
+      reference: receiptReference(agreement.id, receipt.order),
       reviewedByName: receipt.reviewedById ? (reviewerNameById.get(receipt.reviewedById) ?? null) : null,
     })),
   }));
@@ -529,10 +542,9 @@ export const setReceiptRequired = async (
   });
 
   const creatorName = agreement.user.name ?? 'creator';
-  const agreementLabel = agreement.round > 1 ? ` (Agreement ${agreement.round})` : '';
 
   await logChange(
-    `Receipt ${required ? 'required' : 'no longer required'} for ${creatorName}${agreementLabel}`,
+    `Receipt ${required ? 'required' : 'no longer required'} for ${creatorName}${agreementLabel(agreement.round)}`,
     agreement.campaignId,
     undefined,
     adminId,
@@ -657,6 +669,20 @@ export const updateReceipt = async (userId: string, receiptId: string, input: Re
   if (file) await deleteReceiptFile(receipt.fileUrl);
 
   if (isReplacingRejected) {
+    await logChange(
+      `${agreement.user.name ?? 'Creator'} resubmitted receipt ${receiptReference(agreement.id, receipt.order)}${agreementLabel(agreement.round)}`,
+      agreement.campaignId,
+      undefined,
+      userId,
+      {
+        event: 'receipt_resubmitted',
+        agreementId: agreement.id,
+        receiptId,
+        creatorId: agreement.userId,
+        round: agreement.round,
+      },
+    );
+
     await notifyCampaignAdmins(
       agreement.campaignId,
       '🧾 Receipt resubmitted',
@@ -699,7 +725,7 @@ export const deleteReceipt = async (userId: string, receiptId: string) => {
 
   // Only a submitted receipt is worth a log line — drafts were never seen by an admin.
   if (receipt.status === 'REJECTED') {
-    const reference = `RB-${agreement.id.slice(-4).toUpperCase()}-${receipt.order}`;
+    const reference = receiptReference(agreement.id, receipt.order);
 
     await logChange(
       `Reimbursement ${reference} for ${agreement.user.name ?? 'creator'} was removed by the creator${
@@ -736,6 +762,20 @@ export const submitReceipts = async (userId: string, agreementId: string) => {
     }),
     prisma.creatorAgreement.update({ where: { id: agreementId }, data: { receiptsSubmittedAt: now } }),
   ]);
+
+  await logChange(
+    `${agreement.user.name ?? 'Creator'} submitted ${drafts.length} receipt${drafts.length > 1 ? 's' : ''}${agreementLabel(agreement.round)}`,
+    agreement.campaignId,
+    undefined,
+    userId,
+    {
+      event: 'receipts_submitted',
+      agreementId,
+      creatorId: agreement.userId,
+      round: agreement.round,
+      count: drafts.length,
+    },
+  );
 
   await notifyCampaignAdmins(
     agreement.campaignId,
@@ -783,7 +823,7 @@ export const reviewReceipt = async (adminId: string, receiptId: string, input: R
 
   const updated = await prisma.reimbursementReceipt.findUniqueOrThrow({ where: { id: receiptId } });
 
-  const reference = `RB-${agreement.id.slice(-4).toUpperCase()}-${receipt.order}`;
+  const reference = receiptReference(agreement.id, receipt.order);
 
   await logChange(
     `Reimbursement ${reference} for ${agreement.user.name ?? 'creator'} was ${isApprove ? 'approved' : 'rejected'}`,

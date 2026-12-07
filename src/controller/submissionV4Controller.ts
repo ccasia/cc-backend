@@ -26,6 +26,7 @@ import {
   getStatusAfterForwardingClientFeedback,
 } from '../utils/v4StatusUtils';
 import { checkAndCompleteV4Campaign } from '../service/submissionV4CompletionService';
+import { logChange } from '@services/campaignServices';
 import { fetchCommentsForVideo, editCommentRecord, softDeleteCommentRecord } from '../service/submissionCommentService';
 
 import { saveNotification } from './notificationController';
@@ -1511,6 +1512,7 @@ export const approvePostingLinkV4 = async (req: Request, res: Response) => {
         campaign: {
           select: { campaignType: true },
         },
+        user: { select: { name: true } },
       },
     });
 
@@ -1643,6 +1645,21 @@ export const approvePostingLinkV4 = async (req: Request, res: Response) => {
     }
 
     console.log(`✅ V4 submission ${submissionId} posting link ${action}d by admin ${adminId}`);
+
+    // Logged before the completion check so it sits ahead of the invoice line in the activity log
+    const admin = await prisma.user.findUnique({ where: { id: adminId }, select: { name: true } });
+    const creatorName = submission.user?.name || 'Creator';
+    await logChange(
+      `${admin?.name || 'Admin'} ${action === 'approve' ? 'approved' : 'requested changes on'} ${creatorName}'s submission Posting Link`,
+      submission.campaignId,
+      undefined,
+      adminId,
+      {
+        event: action === 'approve' ? 'posting_link_approved' : 'posting_link_rejected',
+        submissionId,
+        creatorId: submission.userId,
+      },
+    );
 
     // Check if campaign is now complete and generate invoice if needed
     if (action === 'approve' && newStatus === 'POSTED') {
