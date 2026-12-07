@@ -1,4 +1,5 @@
 import { createInvoiceService } from './invoiceService';
+import { logChange } from './campaignServices';
 import { saveNotification } from '../controller/notificationController';
 import { getIo } from '../config/socket';
 import {
@@ -379,7 +380,7 @@ export const handleV4CompletedCampaign = async (
         creatorAgreement.amount,
         undefined, // invoiceItems - V4 doesn't use detailed items
         undefined, // tx - not in transaction
-        adminId,
+        undefined, // adminId - the "generated" line below is logged as System instead
         approvedReceipts.map((receipt) => ({
           receiptId: receipt.id,
           order: receipt.order,
@@ -389,6 +390,23 @@ export const handleV4CompletedCampaign = async (
           fileUrl: receipt.fileUrl,
         })),
       );
+
+      if (invoice?.id) {
+        await logChange(
+          `Invoice ${invoice.invoiceNumber} for ${creatorData.user.name || 'Unknown Creator'} was generated`,
+          campaignId,
+          undefined,
+          undefined,
+          {
+            event: 'invoice_generated',
+            invoiceId: invoice.id,
+            invoiceNumber: invoice.invoiceNumber,
+            creatorId: userId,
+            round: targetRound,
+            ...(adminId && { triggeredById: adminId }),
+          },
+        );
+      }
 
       if (invoice?.id && approvedReceipts.length) {
         await prisma.reimbursementReceipt.updateMany({
