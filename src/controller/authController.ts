@@ -632,15 +632,10 @@ export const verifyAdmin = async (req: Request, res: Response) => {
     }
 
     const user = await prisma.user.findUnique({
-      where: {
-        id: admin.userId,
-      },
-      include: {
-        admin: {
-          include: {
-            role: true,
-          },
-        },
+      where: { id: admin.userId },
+      select: {
+        email: true,
+        admin: { select: { role: { select: { name: true } } } },
       },
     });
     return res.status(200).json({ message: 'Admin verified successfully', user });
