@@ -426,7 +426,7 @@ export const updateNewAdmin = async (adminData: any, photo?: any) => {
         },
       });
 
-      const admin = tx.admin.update({
+      const admin = await tx.admin.update({
         where: {
           userId: userId,
         },
