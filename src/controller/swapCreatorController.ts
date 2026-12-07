@@ -213,6 +213,28 @@ async function swapGuestInCampaign(
   if (guestPitch) {
     console.log(`[SWAP] Processing guest pitch:`, guestPitch.id);
 
+    // Carries the review trail too, or the client's Maybe/reject reason is lost on link.
+    const pitchData = {
+      status: guestPitch.status,
+      adminComments: guestPitch.adminComments,
+      adminCommentedBy: guestPitch.adminCommentedBy,
+      amount: guestPitch.amount,
+      ugcCredits: guestPitch.ugcCredits,
+      agreementTemplateId: guestPitch.agreementTemplateId,
+      followerCount: guestPitch.followerCount,
+      engagementRate: guestPitch.engagementRate,
+      selectedPlatform: guestPitch.selectedPlatform,
+      approvedByAdminId: guestPitch.approvedByAdminId,
+      approvedByClientId: guestPitch.approvedByClientId,
+      rejectedByAdminId: guestPitch.rejectedByAdminId,
+      rejectedByClientId: guestPitch.rejectedByClientId,
+      maybeByClientId: guestPitch.maybeByClientId,
+      rejectionReason: guestPitch.rejectionReason,
+      customRejectionText: guestPitch.customRejectionText,
+      clientVisibleApprovalNote: guestPitch.clientVisibleApprovalNote,
+      completedAt: guestPitch.completedAt,
+    };
+
     // Check if platform creator already has a pitch for this campaign
     const existingPlatformPitch = await tx.pitch.findFirst({
       where: {
@@ -225,17 +247,7 @@ async function swapGuestInCampaign(
       // Update existing platform pitch with guest pitch data
       await tx.pitch.update({
         where: { id: existingPlatformPitch.id },
-        data: {
-          status: guestPitch.status,
-          adminComments: guestPitch.adminComments,
-          adminCommentedBy: guestPitch.adminCommentedBy,
-          amount: guestPitch.amount,
-          ugcCredits: guestPitch.ugcCredits,
-          agreementTemplateId: guestPitch.agreementTemplateId,
-          followerCount: guestPitch.followerCount,
-          engagementRate: guestPitch.engagementRate,
-          selectedPlatform: guestPitch.selectedPlatform,
-        },
+        data: pitchData,
       });
       console.log(`[SWAP] Updated existing platform pitch with guest data`);
     } else {
@@ -245,16 +257,8 @@ async function swapGuestInCampaign(
           userId: platformUserId,
           campaignId,
           type: guestPitch.type,
-          status: guestPitch.status,
           content: `Platform creator ${platformUser.name} has been assigned to replace guest creator.`,
-          adminComments: guestPitch.adminComments,
-          adminCommentedBy: guestPitch.adminCommentedBy,
-          amount: guestPitch.amount,
-          ugcCredits: guestPitch.ugcCredits,
-          agreementTemplateId: guestPitch.agreementTemplateId,
-          followerCount: guestPitch.followerCount,
-          engagementRate: guestPitch.engagementRate,
-          selectedPlatform: guestPitch.selectedPlatform,
+          ...pitchData,
         },
       });
       console.log(`[SWAP] Created new platform pitch with guest data`);
@@ -421,7 +425,52 @@ async function swapGuestInCampaign(
     }
   }
 
+  await moveCreatorNotes(tx, campaignId, guestUserId, platformUserId);
+
   return transferData;
+}
+
+/**
+ * Admin notes are keyed by the creator's user id and cascade with it, so they must
+ * follow the creator before the guest user is deleted. Read state has no FK and would
+ * otherwise be left pointing at the dead guest id.
+ */
+async function moveCreatorNotes(
+  tx: Prisma.TransactionClient,
+  campaignId: string,
+  guestUserId: string,
+  platformUserId: string,
+) {
+  // One pinned note per thread: the platform creator's existing pin wins.
+  const platformPin = await tx.creatorNote.findFirst({
+    where: { campaignId, creatorId: platformUserId, isPinned: true },
+    select: { id: true },
+  });
+  if (platformPin) {
+    await tx.creatorNote.updateMany({
+      where: { campaignId, creatorId: guestUserId, isPinned: true },
+      data: { isPinned: false, pinnedAt: null, pinnedById: null },
+    });
+  }
+
+  const movedNotes = await tx.creatorNote.updateMany({
+    where: { campaignId, creatorId: guestUserId },
+    data: { creatorId: platformUserId },
+  });
+
+  const platformStates = await tx.creatorNoteReadState.findMany({
+    where: { campaignId, creatorId: platformUserId },
+    select: { userId: true },
+  });
+  await tx.creatorNoteReadState.deleteMany({
+    where: { campaignId, creatorId: guestUserId, userId: { in: platformStates.map((s) => s.userId) } },
+  });
+  await tx.creatorNoteReadState.updateMany({
+    where: { campaignId, creatorId: guestUserId },
+    data: { creatorId: platformUserId },
+  });
+
+  console.log(`[SWAP] Moved ${movedNotes.count} creator note(s)`);
 }
 
 /** Deletes the guest user when no shortlist, pitch, or submission still points at it. */
