@@ -421,7 +421,52 @@ async function swapGuestInCampaign(
     }
   }
 
+  await moveCreatorNotes(tx, campaignId, guestUserId, platformUserId);
+
   return transferData;
+}
+
+/**
+ * Admin notes are keyed by the creator's user id and cascade with it, so they must
+ * follow the creator before the guest user is deleted. Read state has no FK and would
+ * otherwise be left pointing at the dead guest id.
+ */
+async function moveCreatorNotes(
+  tx: Prisma.TransactionClient,
+  campaignId: string,
+  guestUserId: string,
+  platformUserId: string,
+) {
+  // One pinned note per thread: the platform creator's existing pin wins.
+  const platformPin = await tx.creatorNote.findFirst({
+    where: { campaignId, creatorId: platformUserId, isPinned: true },
+    select: { id: true },
+  });
+  if (platformPin) {
+    await tx.creatorNote.updateMany({
+      where: { campaignId, creatorId: guestUserId, isPinned: true },
+      data: { isPinned: false, pinnedAt: null, pinnedById: null },
+    });
+  }
+
+  const movedNotes = await tx.creatorNote.updateMany({
+    where: { campaignId, creatorId: guestUserId },
+    data: { creatorId: platformUserId },
+  });
+
+  const platformStates = await tx.creatorNoteReadState.findMany({
+    where: { campaignId, creatorId: platformUserId },
+    select: { userId: true },
+  });
+  await tx.creatorNoteReadState.deleteMany({
+    where: { campaignId, creatorId: guestUserId, userId: { in: platformStates.map((s) => s.userId) } },
+  });
+  await tx.creatorNoteReadState.updateMany({
+    where: { campaignId, creatorId: guestUserId },
+    data: { creatorId: platformUserId },
+  });
+
+  console.log(`[SWAP] Moved ${movedNotes.count} creator note(s)`);
 }
 
 /** Deletes the guest user when no shortlist, pitch, or submission still points at it. */
