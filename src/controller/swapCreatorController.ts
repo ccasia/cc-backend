@@ -213,6 +213,28 @@ async function swapGuestInCampaign(
   if (guestPitch) {
     console.log(`[SWAP] Processing guest pitch:`, guestPitch.id);
 
+    // Carries the review trail too, or the client's Maybe/reject reason is lost on link.
+    const pitchData = {
+      status: guestPitch.status,
+      adminComments: guestPitch.adminComments,
+      adminCommentedBy: guestPitch.adminCommentedBy,
+      amount: guestPitch.amount,
+      ugcCredits: guestPitch.ugcCredits,
+      agreementTemplateId: guestPitch.agreementTemplateId,
+      followerCount: guestPitch.followerCount,
+      engagementRate: guestPitch.engagementRate,
+      selectedPlatform: guestPitch.selectedPlatform,
+      approvedByAdminId: guestPitch.approvedByAdminId,
+      approvedByClientId: guestPitch.approvedByClientId,
+      rejectedByAdminId: guestPitch.rejectedByAdminId,
+      rejectedByClientId: guestPitch.rejectedByClientId,
+      maybeByClientId: guestPitch.maybeByClientId,
+      rejectionReason: guestPitch.rejectionReason,
+      customRejectionText: guestPitch.customRejectionText,
+      clientVisibleApprovalNote: guestPitch.clientVisibleApprovalNote,
+      completedAt: guestPitch.completedAt,
+    };
+
     // Check if platform creator already has a pitch for this campaign
     const existingPlatformPitch = await tx.pitch.findFirst({
       where: {
@@ -225,17 +247,7 @@ async function swapGuestInCampaign(
       // Update existing platform pitch with guest pitch data
       await tx.pitch.update({
         where: { id: existingPlatformPitch.id },
-        data: {
-          status: guestPitch.status,
-          adminComments: guestPitch.adminComments,
-          adminCommentedBy: guestPitch.adminCommentedBy,
-          amount: guestPitch.amount,
-          ugcCredits: guestPitch.ugcCredits,
-          agreementTemplateId: guestPitch.agreementTemplateId,
-          followerCount: guestPitch.followerCount,
-          engagementRate: guestPitch.engagementRate,
-          selectedPlatform: guestPitch.selectedPlatform,
-        },
+        data: pitchData,
       });
       console.log(`[SWAP] Updated existing platform pitch with guest data`);
     } else {
@@ -245,16 +257,8 @@ async function swapGuestInCampaign(
           userId: platformUserId,
           campaignId,
           type: guestPitch.type,
-          status: guestPitch.status,
           content: `Platform creator ${platformUser.name} has been assigned to replace guest creator.`,
-          adminComments: guestPitch.adminComments,
-          adminCommentedBy: guestPitch.adminCommentedBy,
-          amount: guestPitch.amount,
-          ugcCredits: guestPitch.ugcCredits,
-          agreementTemplateId: guestPitch.agreementTemplateId,
-          followerCount: guestPitch.followerCount,
-          engagementRate: guestPitch.engagementRate,
-          selectedPlatform: guestPitch.selectedPlatform,
+          ...pitchData,
         },
       });
       console.log(`[SWAP] Created new platform pitch with guest data`);
