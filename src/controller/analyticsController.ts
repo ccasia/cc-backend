@@ -113,7 +113,10 @@ export const getBrandsMetrics = async (req: Request, res: Response) => {
           },
         }),
 
-        prisma.user.count({ where: { role: 'client', ...dateCondition, ...userPackageFilter } }),
+        // Guest users are review-link reviewers (SubmissionReviewer), not client accounts
+        prisma.user.count({
+          where: { role: 'client', status: { not: 'guest' }, ...dateCondition, ...userPackageFilter },
+        }),
         prisma.user.count({ where: { role: 'client', status: 'active', ...dateCondition, ...userPackageFilter } }),
         prisma.user.findMany({
           where: { role: 'client', status: 'active', ...dateCondition, ...userPackageFilter },
