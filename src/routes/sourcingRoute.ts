@@ -14,6 +14,12 @@ import {
   searchSourcingCreatorsController,
   sendSourcingMessageController,
 } from '@controllers/sourcingController';
+import {
+  getTikTokCreatorDetailController,
+  getTikTokSearchLabelsController,
+  loadTikTokCardStatsController,
+  searchTikTokCreatorsController,
+} from '@controllers/tiktokSourcingController';
 import { authenticate } from '@middlewares/authenticate';
 import { isAnyAdmin } from '@middlewares/onlySuperadmin';
 
@@ -28,6 +34,12 @@ router.get('/status', getSourcingStatusController);
 // Creator Discovery API
 router.get('/creators', searchSourcingCreatorsController);
 router.get('/creators/:username', getSourcingCreatorDetailController);
+
+// TikTok One Creator Marketplace API
+router.get('/tiktok/creators', searchTikTokCreatorsController);
+router.get('/tiktok/creators/:handle', getTikTokCreatorDetailController);
+router.post('/tiktok/creators/:handle/stats', loadTikTokCardStatsController);
+router.get('/tiktok/labels', getTikTokSearchLabelsController);
 
 // Shortlists
 router.get('/lists', getSourcingListsController);

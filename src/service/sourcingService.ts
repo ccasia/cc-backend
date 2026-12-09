@@ -8,6 +8,7 @@ import {
   searchMarketplaceCreators,
   sendPartnershipMessage,
 } from './metaCreatorMarketplaceService';
+import { tiktokCardFromRow } from './tiktokSourcingService';
 
 /**
  * Sourcing Tool service.
@@ -297,26 +298,31 @@ export const getSourcingListCreators = async (userId: string, listIds: string[])
   }
 
   return {
-    data: [...byCreator.values()].map(({ creator, listIds: inLists }) => ({
-      sourcedCreatorId: creator.id,
-      igCreatorId: creator.igCreatorId,
-      username: creator.username,
-      biography: creator.biography,
-      country: creator.country,
-      gender: creator.gender,
-      ageBucket: creator.ageBucket,
-      isVerified: creator.isVerified,
-      profilePictureUrl: creator.profilePictureUrl,
-      followers: creator.followers,
-      avgLikes: creator.avgLikes,
-      avgViews: creator.avgViews,
-      engagementRate: creator.engagementRate,
-      category: creator.category,
-      badges: creator.badges,
-      canMessage: Boolean(creator.messagingId),
-      shortlistedInListIds: inLists,
-      lastRefreshedAt: creator.lastRefreshedAt,
-    })),
+    data: [...byCreator.values()].map(({ creator, listIds: inLists }) =>
+      creator.platform === 'tiktok'
+        ? tiktokCardFromRow(creator, inLists)
+        : {
+            platform: creator.platform,
+            sourcedCreatorId: creator.id,
+            igCreatorId: creator.igCreatorId,
+            username: creator.username,
+            biography: creator.biography,
+            country: creator.country,
+            gender: creator.gender,
+            ageBucket: creator.ageBucket,
+            isVerified: creator.isVerified,
+            profilePictureUrl: creator.profilePictureUrl,
+            followers: creator.followers,
+            avgLikes: creator.avgLikes,
+            avgViews: creator.avgViews,
+            engagementRate: creator.engagementRate,
+            category: creator.category,
+            badges: creator.badges,
+            canMessage: Boolean(creator.messagingId),
+            shortlistedInListIds: inLists,
+            lastRefreshedAt: creator.lastRefreshedAt,
+          },
+    ),
   };
 };
 
