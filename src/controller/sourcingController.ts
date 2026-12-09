@@ -15,6 +15,8 @@ import {
 } from '@services/sourcingService';
 import { MetaApiError } from '@services/metaCreatorMarketplaceService';
 import { isSourcingToolEnabled, sourcingToolStatus } from '@configs/metaCreatorMarketplace.config';
+import { isTikTokOneConfigured } from '@configs/tiktokOne.config';
+import { getTtoUsageToday } from '@services/tiktokOneService';
 
 const parseStringArrayQuery = (value?: string | string[]) => {
   if (!value) return undefined;
@@ -59,7 +61,10 @@ const handleError = (res: Response, error: unknown, fallback: string) => {
 };
 
 export const getSourcingStatusController = async (_req: Request, res: Response) => {
-  return res.status(200).json(sourcingToolStatus());
+  return res.status(200).json({
+    ...sourcingToolStatus(),
+    tiktok: { configured: isTikTokOneConfigured(), usageToday: getTtoUsageToday() },
+  });
 };
 
 export const searchSourcingCreatorsController = async (req: Request, res: Response) => {
