@@ -366,6 +366,67 @@ export const getV4Submissions = async (campaignId: string, userId?: string) => {
 };
 
 /**
+ * What SubmissionViewer reads for one submission. Shared by the campaign overview (admin)
+ * and the public review link, so both render the same shape. `campaignId` scopes the
+ * creator's shortlist row.
+ */
+export const v4OverviewSubmissionSelect = (campaignId: string) =>
+  ({
+    id: true,
+    status: true,
+    caption: true,
+    content: true,
+    videos: true,
+    contentOrder: true,
+    submissionDate: true,
+    submissionType: { select: { type: true } },
+    campaign: { select: { id: true, name: true, campaignType: true } },
+    // Set when an admin added the posting link on the creator's behalf
+    admin: { select: { userId: true, user: { select: { name: true } } } },
+    user: {
+      select: {
+        id: true,
+        name: true,
+        photoURL: true,
+        creator: {
+          select: {
+            instagram: true,
+            tiktok: true,
+            instagramUser: { select: { username: true } },
+            tiktokUser: { select: { username: true } },
+            discoveryProfiles: { select: { platform: true, handle: true } },
+          },
+        },
+        shortlisted: {
+          where: { campaignId },
+          select: { selectedPlatform: true },
+        },
+      },
+    },
+    video: {
+      select: {
+        id: true,
+        url: true,
+        thumbnailUrl: true,
+        status: true,
+        feedback: true,
+        feedbackDeadline: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: 'desc' as const },
+      take: V4_ACTIVE_VIDEO_VERSIONS_LIMIT,
+    },
+    photos: { select: { id: true, url: true, status: true, createdAt: true } },
+    rawFootages: { select: { id: true, url: true, thumbnailUrl: true, status: true, createdAt: true } },
+    feedback: {
+      where: { type: 'REQUEST', admin: { role: 'client' } },
+      select: { type: true, reasons: true, admin: { select: { role: true } } },
+      orderBy: { createdAt: 'desc' as const },
+      take: 1,
+    },
+  }) satisfies Prisma.SubmissionSelect;
+
+/**
  * Lean list for the admin creator-submissions UI: content submissions (videos, photos, raw
  * footage) of creators whose agreement is approved, with only what the cards and viewer render. Agreement
  * forms and feedback history are left out; the viewer reads history from the comment threads.
@@ -385,60 +446,7 @@ export const getV4CampaignOverview = async (campaignId: string) => {
           },
         },
       },
-      select: {
-        id: true,
-        status: true,
-        caption: true,
-        content: true,
-        videos: true,
-        contentOrder: true,
-        submissionDate: true,
-        submissionType: { select: { type: true } },
-        campaign: { select: { id: true, name: true, campaignType: true } },
-        // Set when an admin added the posting link on the creator's behalf
-        admin: { select: { userId: true, user: { select: { name: true } } } },
-        user: {
-          select: {
-            id: true,
-            name: true,
-            photoURL: true,
-            creator: {
-              select: {
-                instagram: true,
-                tiktok: true,
-                instagramUser: { select: { username: true } },
-                tiktokUser: { select: { username: true } },
-                discoveryProfiles: { select: { platform: true, handle: true } },
-              },
-            },
-            shortlisted: {
-              where: { campaignId },
-              select: { selectedPlatform: true },
-            },
-          },
-        },
-        video: {
-          select: {
-            id: true,
-            url: true,
-            thumbnailUrl: true,
-            status: true,
-            feedback: true,
-            feedbackDeadline: true,
-            createdAt: true,
-          },
-          orderBy: { createdAt: 'desc' as const },
-          take: V4_ACTIVE_VIDEO_VERSIONS_LIMIT,
-        },
-        photos: { select: { id: true, url: true, status: true, createdAt: true } },
-        rawFootages: { select: { id: true, url: true, thumbnailUrl: true, status: true, createdAt: true } },
-        feedback: {
-          where: { type: 'REQUEST', admin: { role: 'client' } },
-          select: { type: true, reasons: true, admin: { select: { role: true } } },
-          orderBy: { createdAt: 'desc' as const },
-          take: 1,
-        },
-      },
+      select: v4OverviewSubmissionSelect(campaignId),
       orderBy: [{ submissionType: { type: 'asc' } }, { contentOrder: 'asc' }, { createdAt: 'asc' }],
     });
   } catch (error) {

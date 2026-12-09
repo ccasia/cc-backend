@@ -90,6 +90,8 @@ model User {
   rawFootage                        RawFootage[]
   releaseNotesCreated               ReleaseNote[]                      @relation("ReleaseNoteCreatedBy")
   appVersionPoliciesUpdated         AppVersionPolicy[]                 @relation("AppVersionPolicyUpdatedBy")
+  submissionReviewLinksCreated      SubmissionReviewLink[]             @relation("SubmissionReviewLinkCreatedBy")
+  submissionReviewer                SubmissionReviewer?                @relation("SubmissionReviewerUser")
   resetPasswordToken                ResetPasswordToken?
   seenMessages                      SeenMessage[]
   shortlisted                       ShortListedCreator[]
@@ -1282,6 +1284,7 @@ model Submission {
   videoOfTheMonth       VideoOfTheMonth?
   featuredVideos        CampaignFeaturedVideo[]
   insightOcrResults     InsightOcrResult[]
+  reviewLink            SubmissionReviewLink?
 
   @@unique([userId, campaignId, submissionTypeId, contentOrder])
   @@index([campaignId])
@@ -1852,6 +1855,44 @@ model PublicFeedback {
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   submission   Submission    @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+}
+
+/// Shareable, login-free link CS sends to client reviewers for one submission (Frame.io-style).
+/// Anyone with the URL can view; comments/approvals are allowed per the toggles below and only
+/// while the submission is SENT_TO_CLIENT. One per submission: copying again returns the same
+/// token; revoking and copying rotates it. Never expires.
+model SubmissionReviewLink {
+  id                  String               @id @default(cuid())
+  token               String               @unique
+  submissionId        String               @unique
+  createdById         String
+  allowComments       Boolean              @default(true)
+  allowApprovals      Boolean              @default(true)
+  /// Encrypted, so admins can see it (see src/modules/submission-review/submission-review.passphrase.ts). Null: no passphrase.
+  passphraseEncrypted String?
+  revokedAt           DateTime?
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  submission          Submission           @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  createdBy           User                 @relation("SubmissionReviewLinkCreatedBy", fields: [createdById], references: [id])
+  reviewers           SubmissionReviewer[]
+}
+
+/// Someone acting through a review link, by the email they verified with a code. Each gets its
+/// own guest User (status guest, role client, placeholder email, no password) so comments and
+/// feedback have an author; it takes the name and picture of the platform account with that email.
+model SubmissionReviewer {
+  id         String               @id @default(cuid())
+  linkId     String
+  userId     String               @unique
+  name       String
+  email      String
+  createdAt  DateTime             @default(now())
+  lastSeenAt DateTime             @default(now())
+  link       SubmissionReviewLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  user       User                 @relation("SubmissionReviewerUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([linkId, email])
 }
 
 model ApprovalRequest {

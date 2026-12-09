@@ -14,6 +14,7 @@ import { PostingLinkError, normalizePostingLinks, joinPostingLinksToContent } fr
 import { scheduleUrlExtractionAndFetch } from './submissionV4Controller';
 import { awardXp, onSubmissionSubmitted } from '@/src/modules/gamification';
 import { prisma } from '@/src/prisma/prisma';
+import { emitReviewNudge } from '@modules/submission-review/submission-review.room';
 
 /**
  * Get creator's own V4 submissions for a campaign
@@ -443,6 +444,7 @@ export const submitMyV4Content = async (req: Request, res: Response) => {
             creatorId,
             newStatus,
           });
+        emitReviewNudge(submissionId, 'v4:content:submitted', { newStatus });
         // Also emit v4:submission:updated so admin listeners that only subscribe
         // to status-change events (separate from content-submitted) refresh too.
         getIo().to(submission.campaignId).emit('v4:submission:updated', {

@@ -40,6 +40,8 @@ import passport from 'passport';
 import crypto from 'crypto';
 
 import { prisma } from './prisma/prisma';
+import { emitReviewNudge, reviewRoom } from '@modules/submission-review/submission-review.room';
+import { authorizeReviewSocket } from '@modules/submission-review/submission-review.service';
 import { xeroWebhookQueue } from '@utils/queue';
 import { isPrimaryInstance } from '@utils/instance';
 
@@ -280,6 +282,18 @@ export const queue = new Map();
 io.use(async (socket: Socket, next) => {
   try {
     const token = socket.handshake.auth?.token as string | undefined;
+    const reviewToken = socket.handshake.auth?.reviewToken as string | undefined;
+
+    // Public review-link page: anonymous, scoped to one submission's room (joined on connection).
+    // Deliberately no userId, so it gets no per-user rooms.
+    if (!token && typeof reviewToken === 'string' && reviewToken) {
+      try {
+        socket.data.reviewSubmissionId = await authorizeReviewSocket(reviewToken, socket.handshake.headers.cookie);
+        return next();
+      } catch {
+        return next(new Error('REVIEW_LINK_INVALID'));
+      }
+    }
 
     if (!token) {
       // Web clients use cookie sessions, which sessionMiddleware loads onto the
@@ -334,6 +348,15 @@ io.on('connection', (socket) => {
   // User rooms use the id verified by the auth middleware above, never the id a client sends,
   // so a socket can't subscribe to another user's notifications or chat events.
   const verifiedUserId = socket.data.userId as string | undefined;
+
+  const reviewSubmissionId = socket.data.reviewSubmissionId as string | undefined;
+  if (reviewSubmissionId) {
+    // Review-link sockets are anonymous outsiders who only listen for nudges in their one
+    // submission's room. Register no handlers for them, so they can't join campaign, thread
+    // or upload rooms (those carry full comments, messages and statuses) or send anything.
+    socket.join(reviewRoom(reviewSubmissionId));
+    return;
+  }
   if (verifiedUserId) socket.join(verifiedUserId);
 
   socket.on('register', () => {
@@ -520,6 +543,7 @@ if (isPrimaryInstance) {
         creatorId,
       });
     }
+    emitReviewNudge(submissionId, 'v4:content:processed');
   });
 }
 
