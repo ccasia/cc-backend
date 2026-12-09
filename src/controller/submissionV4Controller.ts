@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { FeedbackStatus, PrismaClient, SubmissionStatus } from '@prisma/client';
+import { PrismaClient, SubmissionStatus } from '@prisma/client';
 import {
   createV4SubmissionsForCreator,
   getV4Submissions,
@@ -16,46 +16,50 @@ import {
   V4ContentSubmission,
 } from '../types/submissionV4Types';
 import { PostingLinkError, normalizePostingLinks, joinPostingLinksToContent } from '../utils/postingLinkValidation';
-import {
-  getNextStatusAfterAdminAction,
-  getNextStatusAfterClientAction,
-  getStatusAfterForwardingClientFeedback,
-} from '../utils/v4StatusUtils';
+import { getNextStatusAfterAdminAction, getStatusAfterForwardingClientFeedback } from '../utils/v4StatusUtils';
 import { checkAndCompleteV4Campaign } from '../service/submissionV4CompletionService';
 import { logChange } from '@services/campaignServices';
 import { fetchCommentsForVideo, editCommentRecord, softDeleteCommentRecord } from '../service/submissionCommentService';
 
 import { saveNotification } from './notificationController';
-import { sendExpoPushToUser } from '../helper/expoPush';
 import { notificationApproveDraft, notificationDraft } from '@helper/notification';
 import { saveCaptionToHistory } from '../utils/captionHistoryUtils';
 import { extractAndStoreSubmissionUrls } from '@services/submissionUrlService';
 import { emitPostingLinkApproved } from '@utils/postingLinkEvents';
 import { scheduleInitialInsightFetch } from '@services/insightFetchService';
-import { checkShouldShowNPS } from '@services/npsFeedbackService';
 import { queueMissingThumbnails } from '@services/submissionThumbnailService';
 import { selectCurrentAgreementSubmission, selectAgreementSubmissions } from '@utils/submissionAgreement';
-import { validateAnnotationPayload } from '@utils/annotationValidation';
 import { getIo } from '../config/socket';
 import { getEffectiveCampaignOrigin } from '@utils/campaignFlow';
 import { awardXp, onAgreementApproved } from '@/src/modules/gamification';
 import { prisma } from '@/src/prisma/prisma';
+import { emitReviewNudge } from '@modules/submission-review/submission-review.room';
+import {
+  ClientReviewError,
+  CommentAuthorize,
+  assertClientCampaignAccess,
+  campaignFlowInclude,
+  createSubmissionComment,
+  decideContentAsClient,
+  decideSubmissionAsClient,
+  deleteOwnClientComment,
+  portalClientActor,
+  toggleCommentAgreement,
+  updateSubmissionStatusBasedOnContent,
+} from '@modules/submission-review/submission-review.client.service';
 
-// Campaign relations required by getEffectiveCampaignOrigin (@utils/campaignFlow).
-// Queries whose campaign object feeds that helper must load these, otherwise the
-// helper silently falls back to the raw campaign origin.
-const campaignFlowInclude = {
-  campaignAdmin: {
-    include: {
-      admin: {
-        include: {
-          user: { select: { role: true } },
-          role: true,
-        },
-      },
-    },
-  },
-} as const;
+/** Sends a ClientReviewError as-is; anything else is logged and answered with the handler's fallback. */
+const sendClientReviewError = (
+  res: Response,
+  error: unknown,
+  logLabel: string,
+  fallbackStatus: number,
+  fallbackBody: Record<string, unknown>,
+) => {
+  if (error instanceof ClientReviewError) return res.status(error.status).json(error.body);
+  console.error(logLabel, error);
+  return res.status(fallbackStatus).json(fallbackBody);
+};
 
 /**
  * Extract URLs and schedule initial insight fetch for a submission (non-blocking background task)
@@ -94,152 +98,6 @@ export function scheduleUrlExtractionAndFetch(submissionId: string, content: str
     }
   });
 }
-
-/**
- * Update submission status based on individual content statuses
- * For photo and raw footage submissions, if any content needs revision,
- * the submission should allow creator to re-upload
- */
-const updateSubmissionStatusBasedOnContent = async (submissionId: string) => {
-  const submission = await prisma.submission.findUnique({
-    where: { id: submissionId },
-    include: {
-      submissionType: true,
-      campaign: { include: campaignFlowInclude },
-      photos: true,
-      rawFootages: true,
-      video: true,
-    },
-  });
-
-  if (!submission) return;
-
-  // Only update status for photo and raw footage submissions
-  const isPhotoSubmission = submission.submissionType.type === 'PHOTO';
-  const isRawFootageSubmission = submission.submissionType.type === 'RAW_FOOTAGE';
-
-  if (!isPhotoSubmission && !isRawFootageSubmission) return;
-  if (submission.status === 'APPROVE_LINK' || submission.status === 'POSTED') return;
-
-  let hasRevisionRequested = false;
-  let hasApproved = false;
-  let hasClientFeedback = false;
-  let hasSentToClient = false;
-  let allProcessed = true;
-
-  // Check photo statuses
-  if (isPhotoSubmission && submission.photos?.length > 0) {
-    submission.photos.forEach((photo) => {
-      if (['REVISION_REQUESTED', 'REJECTED'].includes(photo.status)) {
-        hasRevisionRequested = true;
-      } else if (photo.status === 'APPROVED') {
-        hasApproved = true;
-      } else if (photo.status === 'SENT_TO_CLIENT') {
-        hasSentToClient = true;
-      } else if (photo.status === 'CLIENT_FEEDBACK') {
-        hasClientFeedback = true;
-      } else if (['PENDING', 'PENDING_REVIEW'].includes(photo.status)) {
-        allProcessed = false;
-      }
-    });
-  }
-
-  // Check raw footage statuses
-  if (isRawFootageSubmission && submission.rawFootages?.length > 0) {
-    submission.rawFootages.forEach((rawFootage) => {
-      if (['REVISION_REQUESTED', 'REJECTED'].includes(rawFootage.status)) {
-        hasRevisionRequested = true;
-      } else if (rawFootage.status === 'APPROVED') {
-        hasApproved = true;
-      } else if (rawFootage.status === 'SENT_TO_CLIENT') {
-        hasSentToClient = true;
-      } else if (rawFootage.status === 'CLIENT_FEEDBACK') {
-        hasClientFeedback = true;
-      } else if (['PENDING', 'PENDING_REVIEW'].includes(rawFootage.status)) {
-        allProcessed = false;
-      }
-    });
-  }
-
-  // Determine new submission status
-  let newSubmissionStatus = submission.status;
-
-  if (hasRevisionRequested && !hasClientFeedback) {
-    // If any content needs revision AND no content has client feedback, allow creator to re-upload
-    newSubmissionStatus = 'CHANGES_REQUIRED';
-  } else if (hasClientFeedback && allProcessed) {
-    // If any content has client feedback, admin needs to forward it
-    newSubmissionStatus = 'CLIENT_FEEDBACK';
-  } else if ((hasApproved || hasSentToClient) && allProcessed) {
-    // Check what the final status should be based on content statuses
-    const isClientCampaign = getEffectiveCampaignOrigin(submission.campaign) === 'CLIENT';
-
-    if (isClientCampaign) {
-      // For client campaigns
-      const allContentApproved = isPhotoSubmission
-        ? submission.photos?.every((p) => p.status === 'APPROVED')
-        : submission.rawFootages?.every((r) => r.status === 'APPROVED');
-
-      const allContentSentToClient = isPhotoSubmission
-        ? submission.photos?.every((p) => p.status === 'SENT_TO_CLIENT')
-        : submission.rawFootages?.every((r) => r.status === 'SENT_TO_CLIENT');
-
-      if (allContentApproved) {
-        // All content is fully approved by client - final approval state
-        newSubmissionStatus = 'CLIENT_APPROVED';
-      } else if (allContentSentToClient) {
-        // All content has been sent to client for review
-        newSubmissionStatus = 'SENT_TO_CLIENT';
-      } else {
-        // Mixed statuses - check what the majority status should be
-        const hasAnyApproved = isPhotoSubmission
-          ? submission.photos?.some((p) => p.status === 'APPROVED')
-          : submission.rawFootages?.some((r) => r.status === 'APPROVED');
-
-        const hasAnySentToClient = isPhotoSubmission
-          ? submission.photos?.some((p) => p.status === 'SENT_TO_CLIENT')
-          : submission.rawFootages?.some((r) => r.status === 'SENT_TO_CLIENT');
-
-        if (hasAnySentToClient && !hasAnyApproved) {
-          // All content is either sent to client or in review - keep as sent to client
-          newSubmissionStatus = 'SENT_TO_CLIENT';
-        } else if (hasAnyApproved && !hasAnySentToClient) {
-          // Some content approved by client but not all - this shouldn't happen but handle gracefully
-          newSubmissionStatus = 'SENT_TO_CLIENT';
-        } else {
-          // Mixed approved and sent to client - still waiting for all to be approved
-          newSubmissionStatus = 'SENT_TO_CLIENT';
-        }
-      }
-    } else {
-      // For regular campaigns, mark as approved when all content is approved
-      const allContentApproved = isPhotoSubmission
-        ? submission.photos?.every((p) => p.status === 'APPROVED')
-        : submission.rawFootages?.every((r) => r.status === 'APPROVED');
-
-      if (allContentApproved) {
-        newSubmissionStatus = 'APPROVED';
-      }
-    }
-  } else if (allProcessed && !hasRevisionRequested && !hasApproved && !hasSentToClient) {
-    // If all processed but none approved or rejected, keep in review
-    newSubmissionStatus = 'PENDING_REVIEW';
-  }
-
-  // Update submission status if it changed
-  if (newSubmissionStatus !== submission.status) {
-    const isFinalApproval = newSubmissionStatus === 'APPROVED' || newSubmissionStatus === 'CLIENT_APPROVED';
-    await prisma.submission.update({
-      where: { id: submissionId },
-      data: {
-        status: newSubmissionStatus as any,
-        approvedAt: isFinalApproval ? new Date() : undefined,
-      },
-    });
-
-    console.log(`📝 Updated submission ${submissionId} status from ${submission.status} to ${newSubmissionStatus}`);
-  }
-};
 
 // const prisma = new PrismaClient();
 
@@ -433,6 +291,7 @@ export const submitV4ContentController = async (req: Request, res: Response) => 
             submittedAt: new Date().toISOString(),
           });
       }
+      emitReviewNudge(submissionId, 'v4:content:submitted');
     }
 
     console.log(`📤 Content submitted for v4 submission ${submissionId}`);
@@ -694,6 +553,7 @@ export const approveV4Submission = async (req: Request, res: Response) => {
         updatedAt: new Date().toISOString(),
       });
     }
+    emitReviewNudge(submissionId, 'v4:submission:updated', { newStatus });
 
     // Note: Content submissions are created when agreements are approved in the main submission workflow
     // This controller only handles the actual content submissions (VIDEO, PHOTO, RAW_FOOTAGE)
@@ -806,10 +666,7 @@ export const approveV4Submission = async (req: Request, res: Response) => {
  * Client approve/reject V4 submission content
  * POST /api/submissions/v4/approve/client
  */
-const CLIENT_THREADED_FEEDBACK_PLACEHOLDER = 'Client left detailed feedback via the threaded video comments.';
-
 export const approveV4SubmissionByClient = async (req: Request, res: Response) => {
-  const { submissionId, action, feedback, reasons, videoId: bodyVideoId } = req.body;
   const clientId = req.userId;
 
   if (!clientId) {
@@ -817,369 +674,10 @@ export const approveV4SubmissionByClient = async (req: Request, res: Response) =
   }
 
   try {
-    if (!submissionId || !action) {
-      return res.status(400).json({
-        message: 'submissionId and action are required',
-      });
-    }
-
-    if (!['approve', 'request_changes'].includes(action)) {
-      return res.status(400).json({
-        message: 'action must be approve or request_changes',
-      });
-    }
-
-    // Get submission with content and campaign info
-    const submission = await prisma.submission.findUnique({
-      where: { id: submissionId },
-      include: {
-        submissionType: true,
-        user: {
-          select: {
-            name: true,
-          },
-        },
-        campaign: {
-          include: {
-            campaignAdmin: {
-              include: {
-                admin: {
-                  include: {
-                    user: {
-                      select: {
-                        role: true,
-                        name: true,
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-        video: true,
-        photos: true,
-        rawFootages: true,
-      },
-    });
-
-    if (!submission) {
-      return res.status(404).json({ message: 'Submission not found' });
-    }
-
-    if (submission.submissionVersion !== 'v4') {
-      return res.status(400).json({ message: 'Not a v4 submission' });
-    }
-
-    // Verify this campaign has client managers (either CLIENT origin or V4 with client managers)
-    const effectiveCampaignOrigin = getEffectiveCampaignOrigin(submission.campaign);
-    if (effectiveCampaignOrigin !== 'CLIENT') {
-      return res.status(400).json({ message: 'This endpoint is only for campaigns with client approval flow' });
-    }
-
-    // Verify client has access to this campaign
-    const clientAccess = submission.campaign.campaignAdmin.find(
-      (ca) => ca.admin.userId === clientId && ca.admin.user.role === 'client',
-    );
-    const clientName = clientAccess?.admin?.user?.name || null;
-
-    if (!clientAccess) {
-      return res.status(403).json({ message: 'You do not have access to this campaign' });
-    }
-
-    const isAlreadyFeedback = submission.status === 'CLIENT_FEEDBACK';
-
-    // Verify submission is in correct status (sent to client)
-    if (submission.status !== 'SENT_TO_CLIENT' && !(isAlreadyFeedback && action === 'request_changes')) {
-      return res.status(400).json({
-        message: `Cannot ${action} submission. Current status: ${submission.status}`,
-      });
-    }
-
-    // Skip duplicate empty requests (no change in comments)
-    let skipDuplicate = false;
-    if (action === 'request_changes' && isAlreadyFeedback) {
-      const draftsCount = await prisma.submissionComment.count({
-        where: {
-          submissionId: submissionId,
-          videoId: bodyVideoId,
-          isClientDraft: true,
-          deletedAt: null,
-        },
-      });
-
-      if (draftsCount === 0 && !feedback && (!reasons || reasons.length === 0)) {
-        skipDuplicate = true;
-      }
-    }
-
-    if (skipDuplicate) {
-      return res.status(200).json({
-        message: 'No new feedback to process',
-        submissionId,
-        newStatus: submission.status,
-      });
-    }
-
-    // Use status utilities to determine next status
-    const { submissionStatus: newSubmissionStatus, videoStatus: newContentStatus } = getNextStatusAfterClientAction(
-      action as any,
-    );
-
-    // Update submission and individual content items
-    const updates = [];
-
-    if (action === 'request_changes') {
-      updates.push(
-        prisma.submissionComment.updateMany({
-          where: {
-            submissionId: submissionId,
-            videoId: bodyVideoId,
-            isClientDraft: true,
-            deletedAt: null,
-          },
-          data: { isClientDraft: false },
-        }),
-      );
-    }
-
-    if (newSubmissionStatus === 'CLIENT_APPROVED' && submission.submissionType.type !== 'AGREEMENT_FORM') {
-      void awardXp({
-        userId: submission.userId,
-        actionCode: 'submission_approved',
-        sourceId: submissionId,
-        metadata: { submissionId, campaignId: submission.campaignId, type: submission.submissionType.type },
-      });
-    }
-
-    // Update submission status
-    updates.push(
-      prisma.submission.update({
-        where: { id: submissionId },
-        data: {
-          status: newSubmissionStatus as SubmissionStatus,
-          approvedAt: newSubmissionStatus === 'CLIENT_APPROVED' ? new Date() : undefined,
-        },
-      }),
-    );
-
-    let deadline: Date | null = null;
-
-    // Update only the latest video (not all video versions) to avoid resurrecting old archived videos
-    if (submission.video && submission.video.length > 0) {
-      const latestVideo =
-        (bodyVideoId ? submission.video.find((v: any) => v.id === bodyVideoId) : null) ||
-        [...submission.video].sort(
-          (a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-        )[0];
-
-      if (latestVideo) {
-        deadline = latestVideo.feedbackDeadline || null;
-
-        if (action === 'request_changes' && !deadline) {
-          deadline = new Date(Date.now() + 24 * 60 * 60 * 1000);
-        }
-
-        updates.push(
-          prisma.video.update({
-            where: { id: latestVideo.id },
-            data: {
-              status: newContentStatus as FeedbackStatus,
-              feedback: feedback || null,
-              reasons: reasons || [],
-              feedbackDeadline: deadline,
-              feedbackSentByName: clientName,
-            },
-          }),
-        );
-      }
-    }
-
-    // Update photos
-    if (submission.photos && submission.photos.length > 0) {
-      updates.push(
-        prisma.photo.updateMany({
-          where: { submissionId },
-          data: {
-            status: newContentStatus as FeedbackStatus,
-            feedback: feedback || null,
-            reasons: reasons || [],
-          },
-        }),
-      );
-    }
-
-    // Update raw footages
-    if (submission.rawFootages && submission.rawFootages.length > 0) {
-      updates.push(
-        prisma.rawFootage.updateMany({
-          where: { submissionId },
-          data: {
-            status: newContentStatus as FeedbackStatus,
-            feedback: feedback || null,
-            reasons: reasons || [],
-          },
-        }),
-      );
-    }
-
-    let submissionCommentId: string | null = null;
-    const videoIdForFeedback = bodyVideoId || undefined;
-    if (action === 'request_changes' && (bodyVideoId || feedback === CLIENT_THREADED_FEEDBACK_PLACEHOLDER)) {
-      const videoIdToUse = bodyVideoId || submission.video?.[0]?.id;
-      if (videoIdToUse) {
-        const latestClientComment = await prisma.submissionComment.findFirst({
-          where: {
-            submissionId,
-            videoId: videoIdToUse,
-            userId: clientId,
-            parentId: null,
-            isClientDraft: false,
-            deletedAt: null,
-          },
-          select: { id: true },
-          orderBy: { createdAt: 'desc' },
-        });
-        if (latestClientComment) submissionCommentId = latestClientComment.id;
-      }
-    }
-
-    // Always add client feedback record to maintain consistent display
-    const feedbackType = action === 'request_changes' ? 'REQUEST' : 'COMMENT';
-    const displayContent = submissionCommentId != null ? '' : feedback || '';
-
-    updates.push(
-      prisma.feedback.create({
-        data: {
-          content: displayContent,
-          reasons: reasons || [],
-          submissionId,
-          adminId: clientId,
-          sentToCreator: false, // Client feedback needs admin to forward
-          type: feedbackType,
-          ...(videoIdForFeedback && { videoId: videoIdForFeedback }),
-          ...(submissionCommentId && { submissionCommentId }),
-        },
-      }),
-    );
-
-    // Execute all updates
-    await prisma.$transaction(updates);
-
-    // Emit socket event for real-time updates
-
-    if (getIo()) {
-      getIo()
-        .to(submission.campaign.id)
-        .emit('v4:submission:updated', {
-          submissionId,
-          userId: clientId,
-          campaignId: submission.campaign.id,
-          newStatus: newSubmissionStatus,
-          action,
-          byClient: true,
-          updatedAt: new Date().toISOString(),
-          feedbackDeadline: deadline?.toISOString() || null,
-          feedbackSentByName: clientName,
-        });
-    }
-
-    // Notifications for admins
-    const adminUsers = submission.campaign.campaignAdmin.filter((ca) => ca.admin.user.role === 'admin');
-    const creatorName = submission.user?.name;
-
-    let title = '';
-    let message = '';
-
-    if (action === 'approve' && newSubmissionStatus === 'CLIENT_APPROVED') {
-      title = '✅ Draft Approved';
-      message = `A draft for ${submission.campaign.name} has been approved for ${creatorName}`;
-    } else if (action === 'request_changes') {
-      title = '📝 Feedback ready';
-      message = `Check client notes for ${submission.campaign.name} for ${creatorName}`;
-    }
-
-    for (const adminUser of adminUsers) {
-      const adminUserId = adminUser.admin.userId;
-      const notification = await saveNotification({
-        userId: adminUserId,
-        title: title,
-        message: message,
-        entity: 'Draft',
-        entityId: submission.campaign.id,
-      });
-
-      if (adminUserId) {
-        getIo().to(adminUserId).emit('notification', notification);
-      }
-    }
-
-    // Notify the creator when their draft is approved by the client (in-app + push)
-    if (action === 'approve' && newSubmissionStatus === 'CLIENT_APPROVED' && submission.userId) {
-      const creatorNotification = await saveNotification({
-        userId: submission.userId,
-        title: '🙌 Draft Approved',
-        message: `The client approved your ${submission.campaign.name} draft - nice work!`,
-        entity: 'Draft',
-        entityId: submission.campaign.id,
-      });
-
-      if (getIo() && submission.userId) {
-        getIo().to(submission.userId).emit('notification', creatorNotification);
-      }
-    }
-
-    console.log(`✅ V4 submission ${submissionId} ${action}d by client ${clientId}`);
-
-    // Create campaign log for client action
-    const client = await prisma.user.findUnique({
-      where: { id: clientId },
-    });
-
-    const logMessage =
-      action === 'approve'
-        ? `Draft approved by client "${client?.name || 'Unknown'}" from Creator "${submission.user?.name || 'Unknown'}"`
-        : `Changes requested on draft by client "${client?.name || 'Unknown'}" from Creator "${submission.user?.name || 'Unknown'}"`;
-
-    await prisma.campaignLog.create({
-      data: {
-        message: logMessage,
-        adminId: clientId,
-        campaignId: submission.campaignId,
-      },
-    });
-
-    // Check if campaign is now complete and generate invoice if needed
-    if (action === 'approve' && newSubmissionStatus === 'CLIENT_APPROVED') {
-      try {
-        await checkAndCompleteV4Campaign(submissionId, clientId);
-      } catch (error) {
-        console.error('Error checking campaign completion after client approval:', error);
-        // Don't fail the request if completion check fails
-      }
-    }
-
-    // Check if NPS feedback should be shown (only for VIDEO submissions)
-    let showNPS = false;
-    if (submission.submissionType.type === 'VIDEO') {
-      try {
-        showNPS = await checkShouldShowNPS(clientId);
-      } catch (error) {
-        console.error('Error checking NPS trigger:', error);
-      }
-    }
-
-    res.status(200).json({
-      message: `Submission ${action}d by client successfully`,
-      submissionId,
-      newStatus: newSubmissionStatus,
-      ...(showNPS && { showNPS: true }),
-      feedbackDeadline: deadline?.toISOString() || null,
-      feedbackSentByName: clientName,
-    });
+    const actor = await portalClientActor(clientId);
+    return res.status(200).json(await decideSubmissionAsClient(req.body ?? {}, actor));
   } catch (error) {
-    console.error('Error processing client v4 submission:', error);
-    res.status(500).json({
+    return sendClientReviewError(res, error, 'Error processing client v4 submission:', 500, {
       message: 'Failed to process client decision',
       error: error instanceof Error ? error.message : 'Unknown error',
     });
@@ -1627,6 +1125,7 @@ export const approvePostingLinkV4 = async (req: Request, res: Response) => {
             action: `posting_link_${action}`,
             updatedAt: new Date().toISOString(),
           });
+        emitReviewNudge(submissionId, 'v4:submission:updated', { newStatus });
 
         // Emit campaign update event for analytics consistency with V3
         getIo()
@@ -2023,193 +1522,14 @@ export const requestChangesIndividualContentV4 = async (req: Request, res: Respo
  * PATCH /api/submissions/v4/content/approve/client
  */
 export const approveIndividualContentByClientV4 = async (req: Request, res: Response) => {
-  const { contentType, contentId, feedback } = req.body;
   const clientId = req.userId;
+  if (!clientId) return res.status(401).json({ message: 'Unauthorized' });
 
   try {
-    if (!contentType || !contentId) {
-      return res.status(400).json({
-        message: 'contentType and contentId are required',
-      });
-    }
-
-    if (!['video', 'rawFootage', 'photo'].includes(contentType)) {
-      return res.status(400).json({
-        message: 'contentType must be video, rawFootage, or photo',
-      });
-    }
-
-    let updatedContent;
-    let submission;
-
-    if (contentType === 'video') {
-      // Get video and its submission
-      const video = await prisma.video.findUnique({
-        where: { id: contentId },
-        include: {
-          submission: {
-            include: { campaign: { include: campaignFlowInclude } },
-          },
-        },
-      });
-
-      if (!video) {
-        return res.status(404).json({ message: 'Video not found' });
-      }
-
-      submission = video.submission;
-
-      if (!submission || submission.submissionVersion !== 'v4') {
-        return res.status(400).json({ message: 'Not a v4 submission' });
-      }
-
-      if (getEffectiveCampaignOrigin(submission.campaign) !== 'CLIENT') {
-        return res.status(400).json({ message: 'This endpoint is only for campaigns with a client' });
-      }
-
-      // Update video
-      updatedContent = await prisma.video.update({
-        where: { id: contentId },
-        data: {
-          status: 'APPROVED',
-          feedback: feedback || null,
-          adminId: clientId,
-          feedbackAt: new Date(),
-        },
-      });
-    } else if (contentType === 'rawFootage') {
-      // Handle raw footage
-      const rawFootage = await prisma.rawFootage.findUnique({
-        where: { id: contentId },
-        include: {
-          submission: {
-            include: { campaign: { include: campaignFlowInclude } },
-          },
-        },
-      });
-
-      if (!rawFootage) {
-        return res.status(404).json({ message: 'Raw footage not found' });
-      }
-
-      submission = rawFootage.submission;
-
-      if (!submission || submission.submissionVersion !== 'v4') {
-        return res.status(400).json({ message: 'Not a v4 submission' });
-      }
-
-      if (getEffectiveCampaignOrigin(submission.campaign) !== 'CLIENT') {
-        return res.status(400).json({ message: 'This endpoint is only for campaigns with a client' });
-      }
-
-      // Update raw footage
-      updatedContent = await prisma.rawFootage.update({
-        where: { id: contentId },
-        data: {
-          status: 'APPROVED',
-          feedback: feedback || null,
-          adminId: clientId,
-          feedbackAt: new Date(),
-        },
-      });
-    } else {
-      // Handle photo
-      const photo = await prisma.photo.findUnique({
-        where: { id: contentId },
-        include: {
-          submission: {
-            include: { campaign: { include: campaignFlowInclude } },
-          },
-        },
-      });
-
-      if (!photo) {
-        return res.status(404).json({ message: 'Photo not found' });
-      }
-
-      submission = photo.submission;
-
-      if (!submission || submission.submissionVersion !== 'v4') {
-        return res.status(400).json({ message: 'Not a v4 submission' });
-      }
-
-      if (getEffectiveCampaignOrigin(submission.campaign) !== 'CLIENT') {
-        return res.status(400).json({ message: 'This endpoint is only for campaigns with a client' });
-      }
-
-      // Update photo
-      updatedContent = await prisma.photo.update({
-        where: { id: contentId },
-        data: {
-          status: 'APPROVED',
-          feedback: feedback || null,
-          adminId: clientId,
-          feedbackAt: new Date(),
-        },
-      });
-    }
-
-    // Always add to submission-level feedback to maintain consistent display
-    const feedbackData: any = {
-      submissionId: submission.id,
-      adminId: clientId,
-      type: 'COMMENT', // Client approving individual content = COMMENT type
-      sentToCreator: false, // Client feedback needs admin to forward
-    };
-
-    if (contentType === 'video') {
-      feedbackData.content = feedback || '';
-      feedbackData.videosToUpdate = [contentId];
-    } else if (contentType === 'rawFootage') {
-      feedbackData.rawFootageContent = feedback || '';
-      feedbackData.rawFootageToUpdate = [contentId];
-    } else {
-      feedbackData.photoContent = feedback || '';
-      feedbackData.photosToUpdate = [contentId];
-    }
-
-    await prisma.feedback.create({ data: feedbackData });
-
-    // Update submission status based on individual content statuses
-    await updateSubmissionStatusBasedOnContent(submission.id);
-
-    console.log(`✅ V4 ${contentType} ${contentId} approved by client ${clientId}`);
-
-    // Create campaign log for client approval
-    const client = await prisma.user.findUnique({
-      where: { id: clientId },
-    });
-
-    const creator = await prisma.user.findUnique({
-      where: { id: submission.userId },
-    });
-
-    await prisma.campaignLog.create({
-      data: {
-        message: `${contentType} approved by client "${client?.name || 'Unknown'}" from Creator "${creator?.name || 'Unknown'}"`,
-        adminId: clientId,
-        campaignId: submission.campaignId,
-      },
-    });
-
-    // Check if campaign is now complete and generate invoice if needed
-    if (updatedContent.status === 'APPROVED') {
-      try {
-        await checkAndCompleteV4Campaign(submission.id, clientId);
-      } catch (error) {
-        console.error('Error checking campaign completion after individual content approval:', error);
-        // Don't fail the request if completion check fails
-      }
-    }
-
-    res.status(200).json({
-      message: `${contentType} approved by client successfully`,
-      content: updatedContent,
-      status: updatedContent.status,
-    });
+    const actor = await portalClientActor(clientId);
+    return res.status(200).json(await decideContentAsClient('approve', req.body ?? {}, actor));
   } catch (error) {
-    console.error('Error approving individual content by client v4:', error);
-    res.status(500).json({
+    return sendClientReviewError(res, error, 'Error approving individual content by client v4:', 500, {
       message: 'Failed to approve content',
       error: error instanceof Error ? error.message : 'Unknown error',
     });
@@ -2221,187 +1541,14 @@ export const approveIndividualContentByClientV4 = async (req: Request, res: Resp
  * PATCH /api/submissions/v4/content/request-changes/client
  */
 export const requestChangesIndividualContentByClientV4 = async (req: Request, res: Response) => {
-  const { contentType, contentId, feedback, reasons } = req.body;
   const clientId = req.userId;
+  if (!clientId) return res.status(401).json({ message: 'Unauthorized' });
 
   try {
-    if (!contentType || !contentId || !feedback) {
-      return res.status(400).json({
-        message: 'contentType, contentId, and feedback are required',
-      });
-    }
-
-    if (!['video', 'rawFootage', 'photo'].includes(contentType)) {
-      return res.status(400).json({
-        message: 'contentType must be video, rawFootage, or photo',
-      });
-    }
-
-    let updatedContent;
-    let submission;
-
-    if (contentType === 'video') {
-      // Get video and its submission
-      const video = await prisma.video.findUnique({
-        where: { id: contentId },
-        include: {
-          submission: {
-            include: { campaign: { include: campaignFlowInclude } },
-          },
-        },
-      });
-
-      if (!video) {
-        return res.status(404).json({ message: 'Video not found' });
-      }
-
-      submission = video.submission;
-
-      if (!submission || submission.submissionVersion !== 'v4') {
-        return res.status(400).json({ message: 'Not a v4 submission' });
-      }
-
-      if (getEffectiveCampaignOrigin(submission.campaign) !== 'CLIENT') {
-        return res.status(400).json({ message: 'This endpoint is only for campaigns with a client' });
-      }
-
-      // Update video
-      updatedContent = await prisma.video.update({
-        where: { id: contentId },
-        data: {
-          status: 'CLIENT_FEEDBACK',
-          feedback,
-          reasons: reasons || [],
-          adminId: clientId,
-          feedbackAt: new Date(),
-        },
-      });
-    } else if (contentType === 'rawFootage') {
-      // Handle raw footage
-      const rawFootage = await prisma.rawFootage.findUnique({
-        where: { id: contentId },
-        include: {
-          submission: {
-            include: { campaign: { include: campaignFlowInclude } },
-          },
-        },
-      });
-
-      if (!rawFootage) {
-        return res.status(404).json({ message: 'Raw footage not found' });
-      }
-
-      submission = rawFootage.submission;
-
-      if (!submission || submission.submissionVersion !== 'v4') {
-        return res.status(400).json({ message: 'Not a v4 submission' });
-      }
-
-      if (getEffectiveCampaignOrigin(submission.campaign) !== 'CLIENT') {
-        return res.status(400).json({ message: 'This endpoint is only for campaigns with a client' });
-      }
-
-      // Update raw footage
-      updatedContent = await prisma.rawFootage.update({
-        where: { id: contentId },
-        data: {
-          status: 'CLIENT_FEEDBACK',
-          feedback,
-          reasons: reasons || [],
-          adminId: clientId,
-          feedbackAt: new Date(),
-        },
-      });
-    } else {
-      // Handle photo
-      const photo = await prisma.photo.findUnique({
-        where: { id: contentId },
-        include: {
-          submission: {
-            include: { campaign: { include: campaignFlowInclude } },
-          },
-        },
-      });
-
-      if (!photo) {
-        return res.status(404).json({ message: 'Photo not found' });
-      }
-
-      submission = photo.submission;
-
-      if (!submission || submission.submissionVersion !== 'v4') {
-        return res.status(400).json({ message: 'Not a v4 submission' });
-      }
-
-      if (getEffectiveCampaignOrigin(submission.campaign) !== 'CLIENT') {
-        return res.status(400).json({ message: 'This endpoint is only for campaigns with a client' });
-      }
-
-      // Update photo
-      updatedContent = await prisma.photo.update({
-        where: { id: contentId },
-        data: {
-          status: 'CLIENT_FEEDBACK',
-          feedback,
-          reasons: reasons || [],
-          adminId: clientId,
-          feedbackAt: new Date(),
-        },
-      });
-    }
-
-    // Add to submission-level feedback
-    const feedbackData: any = {
-      submissionId: submission.id,
-      adminId: clientId,
-      type: 'REQUEST', // Client requesting changes = REQUEST type
-      reasons: reasons || [],
-      sentToCreator: false, // Client feedback needs admin to forward
-    };
-
-    if (contentType === 'video') {
-      feedbackData.content = feedback;
-      feedbackData.videosToUpdate = [contentId];
-    } else if (contentType === 'rawFootage') {
-      feedbackData.rawFootageContent = feedback;
-      feedbackData.rawFootageToUpdate = [contentId];
-    } else {
-      feedbackData.photoContent = feedback;
-      feedbackData.photosToUpdate = [contentId];
-    }
-
-    await prisma.feedback.create({ data: feedbackData });
-
-    // Update submission status based on individual content statuses
-    await updateSubmissionStatusBasedOnContent(submission.id);
-
-    console.log(`✅ V4 ${contentType} ${contentId} changes requested by client ${clientId}`);
-
-    // Create campaign log for client change request
-    const client = await prisma.user.findUnique({
-      where: { id: clientId },
-    });
-
-    const creator = await prisma.user.findUnique({
-      where: { id: submission.userId },
-    });
-
-    await prisma.campaignLog.create({
-      data: {
-        message: `Changes requested on ${contentType} by client "${client?.name || 'Unknown'}" from Creator "${creator?.name || 'Unknown'}"`,
-        adminId: clientId,
-        campaignId: submission.campaignId,
-      },
-    });
-
-    res.status(200).json({
-      message: `Changes requested for ${contentType} by client successfully`,
-      content: updatedContent,
-      status: updatedContent.status,
-    });
+    const actor = await portalClientActor(clientId);
+    return res.status(200).json(await decideContentAsClient('request_changes', req.body ?? {}, actor));
   } catch (error) {
-    console.error('Error requesting changes by client for individual content v4:', error);
-    res.status(500).json({
+    return sendClientReviewError(res, error, 'Error requesting changes by client for individual content v4:', 500, {
       message: 'Failed to request changes',
       error: error instanceof Error ? error.message : 'Unknown error',
     });
@@ -3392,219 +2539,51 @@ export const getComments = async (req: Request, res: Response) => {
   }
 };
 
-// Submission statuses in which a client may attach a drawing to their feedback
-const CLIENT_ANNOTATION_STATUSES: SubmissionStatus[] = ['SENT_TO_CLIENT', 'CLIENT_FEEDBACK'];
+/**
+ * Who may comment from the logged-in app: clients on campaigns the portal shows them,
+ * creators on their own submissions, admins anywhere.
+ */
+const portalCommentAuthorize =
+  (user: { id: string; role: string; client?: { id: string } | null }): CommentAuthorize =>
+  async (submission) => {
+    if (user.role === 'client') {
+      await assertClientCampaignAccess(user.id, user.client?.id ?? null, submission.campaignId);
+    } else if (user.role === 'creator' && submission.userId !== user.id) {
+      throw new ClientReviewError(403, { error: 'You can only comment on your own submissions' });
+    }
+  };
 
 /**
  * Create a comment or reply on a submission.
  * POST /api/submissions/v4/submission/:submissionId/comments
- * Body: { text, timestamp?, videoId?, parentId?, annotation? (admins; clients in CLIENT_ANNOTATION_STATUSES) }
+ * Body: { text, timestamp?, videoId?, parentId?, annotation? (admins; clients in CLIENT_REVIEW_STATUSES) }
  */
 export const createComment = async (req: Request, res: Response) => {
-  const { submissionId } = req.params;
-  const { text, parentId, timestamp, videoId, isClientDraft, annotation } = req.body;
   const sessionUserId = req.userId;
 
   if (!sessionUserId) {
     return res.status(401).json({ error: 'Unauthorized: No session found' });
   }
 
-  if (!text || typeof text !== 'string' || !text.trim()) {
-    return res.status(400).json({ error: 'Comment text is required' });
-  }
-
-  if (annotation != null) {
-    const annotationError = validateAnnotationPayload(annotation);
-    if (annotationError) {
-      return res.status(400).json({ error: annotationError });
-    }
-  }
-
   try {
-    const user = await prisma.user.findUnique({ where: { id: sessionUserId } });
+    const user = await prisma.user.findUnique({
+      where: { id: sessionUserId },
+      include: { client: { select: { id: true } } },
+    });
 
     if (!user) {
       return res.status(401).json({ error: 'Unauthorized: User not found' });
     }
 
-    // Drawings are top-level feedback from admins, or from clients while the video is with
-    // them for review. Creators and view-only demo clients can't draw.
-    if (annotation != null) {
-      if (parentId || user.role === 'creator' || user.role === 'client_demo') {
-        return res
-          .status(403)
-          .json({ error: 'Annotations can only be added by admins and clients on top-level comments' });
-      }
-      if (user.role === 'client') {
-        const reviewed = await prisma.submission.findUnique({ where: { id: submissionId }, select: { status: true } });
-        if (!reviewed || !CLIENT_ANNOTATION_STATUSES.includes(reviewed.status)) {
-          return res.status(403).json({ error: 'Clients can only draw while the video is with them for review' });
-        }
-      }
-    }
-
-    // Validate videoId belongs to this submission if provided
-    if (videoId) {
-      const video = await prisma.video.findFirst({
-        where: { id: videoId, submissionId },
-      });
-      if (!video) {
-        return res.status(400).json({ error: 'Video does not belong to this submission' });
-      }
-    }
-
-    const shouldBeDraft = user.role === 'client' ? (typeof isClientDraft === 'boolean' ? isClientDraft : true) : false;
-
-    // Auto-forward admin replies when the parent comment is already forwarded to the creator.
-    // This ensures admin replies are immediately visible to creators without a separate forward step.
-    let autoForwardedByUserId: string | null = null;
-    let autoSentToCreator = false;
-    if (parentId && user.role !== 'client' && user.role !== 'creator') {
-      const parentComment = await prisma.submissionComment.findUnique({
-        where: { id: parentId },
-        select: { forwardedByUserId: true, isSentToCreator: true, deletedAt: true },
-      });
-      if (parentComment?.deletedAt) {
-        return res.status(400).json({ error: 'Cannot reply to a deleted comment' });
-      }
-      if (parentComment?.forwardedByUserId) {
-        autoForwardedByUserId = user.id;
-        autoSentToCreator = parentComment.isSentToCreator;
-      }
-    }
-
-    const newComment = await prisma.submissionComment.create({
-      data: {
-        text,
-        timestamp: timestamp || null,
-        submissionId,
-        videoId: videoId || null,
-        parentId: parentId || null,
-        userId: user.id,
-        isClientDraft: shouldBeDraft,
-        ...(annotation != null ? { annotation, frameTimeMs: annotation.frameTimeMs } : {}),
-        ...(autoForwardedByUserId
-          ? {
-              forwardedByUserId: autoForwardedByUserId,
-              ...(autoSentToCreator ? { isSentToCreator: true, isVisibleToCreator: true } : {}),
-            }
-          : {}),
-      },
-      include: {
-        user: { select: { id: true, name: true, role: true, client: { include: { company: true } } } },
-        submission: {
-          select: {
-            campaignId: true,
-            userId: true,
-            status: true,
-            campaign: { select: { name: true } },
-          },
-        },
-      },
-    });
-
-    // Emit socket event for real-time updates (including client drafts for client-to-client sync)
-    const commentCampaignId = newComment.submission?.campaignId;
-    const creatorUserId = newComment.submission?.userId;
-    const isVisibleToCreator = user.role === 'creator' || (newComment.isSentToCreator && newComment.isVisibleToCreator);
-
-    if (commentCampaignId && getIo()) {
-      const eventName = parentId ? 'v4:comment:reply:added' : 'v4:comment:added';
-      // Keep comments the creator can't see yet off the creator's own socket.
-      const room = getIo().to(commentCampaignId);
-      (!isVisibleToCreator && creatorUserId ? room.except(creatorUserId) : room).emit(eventName, {
-        submissionId,
-        videoId,
-        campaignId: commentCampaignId,
-        comment: newComment,
-        ...(parentId ? { parentCommentId: parentId } : {}),
-      });
-    }
-
-    // Notify the creator when an admin replies to a feedback thread. Replies are
-    // stacked per (creator, campaign): an existing unread reply notification is
-    // updated with a running count instead of inserting a new row, and the push
-    // shares a per-campaign collapseId so the OS banner replaces rather than piles up.
-    const isAdminReply = !!parentId && (user.role === 'admin' || user.role === 'superadmin');
-    const shouldNotifyCreator = newComment.submission?.status === 'CHANGES_REQUIRED' && isVisibleToCreator;
-
-    if (isAdminReply && shouldNotifyCreator && commentCampaignId && creatorUserId && creatorUserId !== user.id) {
-      try {
-        const campaignName = newComment.submission?.campaign?.name ?? 'a campaign';
-
-        const existing = await prisma.userNotification.findFirst({
-          where: {
-            userId: creatorUserId,
-            read: false,
-            notification: {
-              entity: 'Feedback',
-              campaignId: commentCampaignId,
-            },
-          },
-          orderBy: { notification: { createdAt: 'desc' } },
-          include: { notification: true },
-        });
-
-        const replyMessage = (count: number) =>
-          count > 1
-            ? `You have ${count} new replies on "${campaignName}". Tap to review.`
-            : `An admin replied to your feedback on "${campaignName}". Tap to review.`;
-
-        if (existing) {
-          // Derive the new count from the prior message, defaulting to 2 on the
-          // second reply (the first created the row, this is the next one).
-          const prevCount = parseInt(existing.notification.message.match(/^You have (\d+)/)?.[1] ?? '1', 10);
-          const nextCount = prevCount + 1;
-
-          await prisma.notification.update({
-            where: { id: existing.notification.id },
-            // Point the stacked notification at the most recent reply's submission
-            // so tapping lands on the submission that was just replied to.
-            data: { message: replyMessage(nextCount), submissionId },
-          });
-          await prisma.userNotification.update({
-            where: { id: existing.id },
-            data: { read: false, readAt: null },
-          });
-
-          const updated = await prisma.userNotification.findUnique({
-            where: { id: existing.id },
-            include: { notification: true },
-          });
-
-          if (getIo() && creatorUserId && updated) {
-            getIo().to(creatorUserId).emit('notification', updated.notification);
-          }
-
-          void sendExpoPushToUser(creatorUserId, {
-            title: `New feedback on ${campaignName}`,
-            body: replyMessage(nextCount),
-            data: { entity: 'Feedback', campaignId: commentCampaignId, submissionId },
-            collapseId: `feedback-reply-${commentCampaignId}`,
-          });
-        } else {
-          const notification = await saveNotification({
-            userId: creatorUserId,
-            title: `New feedback on ${campaignName}`,
-            message: replyMessage(1),
-            entity: 'Feedback',
-            entityId: commentCampaignId,
-            submissionId,
-          });
-
-          if (getIo() && creatorUserId) {
-            getIo().to(creatorUserId).emit('notification', notification);
-          }
-        }
-      } catch (notifyError) {
-        // Never let a notification failure break comment creation.
-        console.error('[createComment] failed to notify creator of reply', notifyError);
-      }
-    }
-
+    const newComment = await createSubmissionComment(
+      user,
+      req.params.submissionId,
+      req.body ?? {},
+      portalCommentAuthorize(user),
+    );
     return res.status(201).json(newComment);
   } catch (error) {
-    return res.status(400).json({ error: 'Failed to create comment' });
+    return sendClientReviewError(res, error, 'Error creating comment:', 400, { error: 'Failed to create comment' });
   }
 };
 
@@ -3613,55 +2592,18 @@ export const createComment = async (req: Request, res: Response) => {
  * POST /api/submissions/v4/comments/:commentId/agree
  */
 export const toggleAgree = async (req: Request, res: Response) => {
-  const { commentId } = req.params;
   const userId = req.userId as string;
 
   try {
-    const comment = await prisma.submissionComment.findUnique({
-      where: { id: commentId },
-      select: {
-        id: true,
-        submissionId: true,
-        videoId: true,
-        submission: { select: { campaignId: true } },
-      },
-    });
-
-    if (!comment) {
-      return res.status(404).json({ error: 'Comment not found' });
-    }
-
-    const existing = await prisma.commentAgreement.findUnique({
-      where: { commentId_userId: { commentId, userId } },
-    });
-
-    if (existing) {
-      await prisma.commentAgreement.delete({ where: { id: existing.id } });
-    } else {
-      await prisma.commentAgreement.create({ data: { commentId, userId } });
-    }
-
-    // Fetch updated agreedBy for the socket payload
-    const updatedAgreedBy = await prisma.commentAgreement.findMany({
-      where: { commentId },
-      select: { userId: true, user: { select: { id: true, name: true } } },
-    });
-
-    const campaignId = comment.submission?.campaignId;
-    if (campaignId && getIo()) {
-      getIo().to(campaignId).emit('v4:comment:agreed', {
-        submissionId: comment.submissionId,
-        videoId: comment.videoId,
-        campaignId,
-        commentId,
-        agreedBy: updatedAgreedBy,
-        userId,
-      });
-    }
-
-    return res.status(200).json({ agreed: !existing });
+    const actor = await portalClientActor(userId);
+    const result = await toggleCommentAgreement(req.params.commentId, userId, (submission) =>
+      actor.authorize(submission, 'comment'),
+    );
+    return res.status(200).json(result);
   } catch (error) {
-    return res.status(500).json({ error: 'Failed to toggle agreement' });
+    return sendClientReviewError(res, error, 'Error toggling comment agreement:', 500, {
+      error: 'Failed to toggle agreement',
+    });
   }
 };
 
@@ -3713,6 +2655,7 @@ export const toggleResolve = async (req: Request, res: Response) => {
         comment: updated,
       });
     }
+    emitReviewNudge(comment.submissionId, 'v4:comment:updated', { videoId: comment.videoId, commentId });
 
     return res.status(200).json({
       resolved: !isCurrentlyResolved,
@@ -3825,6 +2768,7 @@ export const updateComment = async (req: Request, res: Response) => {
         comment: updatedComment,
       });
     }
+    emitReviewNudge(comment.submissionId, 'v4:comment:updated', { videoId: comment.videoId, commentId });
 
     return res.status(200).json(updatedComment);
   } catch (error) {
@@ -3873,6 +2817,7 @@ export const deleteComment = async (req: Request, res: Response) => {
         campaignId: deleteCampaignId,
       });
     }
+    emitReviewNudge(comment.submissionId, 'v4:comment:deleted', { videoId: comment.videoId, commentId });
 
     return res.status(200).json({ success: true });
   } catch (error) {
@@ -3885,52 +2830,19 @@ export const deleteComment = async (req: Request, res: Response) => {
  * DELETE /api/submissions/v4/comments/:commentId/client
  */
 export const deleteCommentByClient = async (req: Request, res: Response) => {
-  const { commentId } = req.params;
   const clientId = req.userId as string;
+  if (!clientId) return res.status(401).json({ error: 'Not logged in' });
 
   try {
-    if (!clientId) return res.status(401).json({ error: 'Not logged in' });
-
-    const comment = await prisma.submissionComment.findUnique({
-      where: { id: commentId },
-      select: {
-        id: true,
-        userId: true,
-        submissionId: true,
-        videoId: true,
-        isClientDraft: true,
-        deletedAt: true,
-        submission: { select: { campaignId: true } },
-      },
-    });
-
-    if (!comment) return res.status(404).json({ error: 'Comment not found' });
-    if (comment.userId !== clientId) {
-      return res.status(403).json({ error: 'You can only delete your own comments' });
-    }
-    if (comment.deletedAt) return res.status(200).json({ success: true });
-
-    const deleteCampaignId = comment.submission?.campaignId;
-
-    // Unpublished drafts were never seen by anyone, so they leave no placeholder
-    if (comment.isClientDraft) {
-      await prisma.submissionComment.delete({ where: { id: commentId } });
-    } else {
-      await softDeleteCommentRecord(commentId);
-    }
-
-    if (deleteCampaignId && getIo()) {
-      getIo().to(deleteCampaignId).emit('v4:comment:deleted', {
-        commentId,
-        submissionId: comment.submissionId,
-        videoId: comment.videoId,
-        campaignId: deleteCampaignId,
-      });
-    }
-
-    return res.status(200).json({ success: true });
+    const actor = await portalClientActor(clientId);
+    const result = await deleteOwnClientComment(req.params.commentId, clientId, (submission) =>
+      actor.authorize(submission, 'comment'),
+    );
+    return res.status(200).json(result);
   } catch (error) {
-    return res.status(500).json({ error: 'Failed to delete comment' });
+    return sendClientReviewError(res, error, 'Error deleting client comment:', 500, {
+      error: 'Failed to delete comment',
+    });
   }
 };
 
@@ -4094,6 +3006,7 @@ export const sendVideoFeedbackToCreator = async (req: Request, res: Response) =>
         updatedAt: new Date().toISOString(),
       });
     }
+    emitReviewNudge(submissionId, 'v4:submission:updated', { newStatus });
 
     // Notify creator
     const creatorId = submission.userId;
@@ -4224,6 +3137,7 @@ export const sendVideoFeedbackToClient = async (req: Request, res: Response) => 
         updatedAt: new Date().toISOString(),
       });
     }
+    emitReviewNudge(submissionId, 'v4:submission:updated', { newStatus });
 
     // Notify client users in parallel
     const clientUsers = submission.campaign.campaignAdmin.filter((ca: any) => ca.admin.user.role === 'client');
