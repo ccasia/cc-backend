@@ -798,7 +798,9 @@ model Campaign {
   sheetOptions                  CampaignSheetOption[]
   sheetValues                   CampaignSheetValue[]
   sheetApprovalLinks            SheetApprovalLink[]
-  featuredVideos                CampaignFeaturedVideo[]
+  campaignFields                CampaignField[]
+  campaignTableViews            CampaignTableView[]
+  featuredVideos               CampaignFeaturedVideo[]
   insightOcrResults             InsightOcrResult[]
 }
 
@@ -3405,6 +3407,8 @@ model CreatorNote {
   guestAuthorName  String?
   guestAuthorEmail String?
   text             String
+  /// INTERNAL: admins only. CLIENT: the client's PICs and approval-link visitors write; admins can read.
+  thread           CreatorNoteThread @default(INTERNAL)
   mentions         String[]  @default([])
   isPinned         Boolean   @default(false)
   pinnedAt         DateTime?
@@ -3416,6 +3420,12 @@ model CreatorNote {
   author           User?     @relation("CreatorNoteAuthor", fields: [authorId], references: [id], onDelete: Cascade)
 
   @@index([campaignId, creatorId, createdAt])
+  @@index([campaignId, creatorId, thread, createdAt])
+}
+
+enum CreatorNoteThread {
+  INTERNAL
+  CLIENT
 }
 
 // A posted video an admin starred for the client's campaign overview. Either one post URL of a
