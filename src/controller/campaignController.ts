@@ -95,6 +95,9 @@ import getCountry from '@utils/getCountry';
 import { sendShortlistEmailToClients, ShortlistedCreatorInput } from '@services/notificationService';
 import { calculateAverageMetrics } from '@utils/averagingMetrics';
 import { resolveShortlistFollowerCount, shouldPersistShortlistFollowerCount } from '@utils/shortlistFollowerUtils';
+import { resolveFollowerReading } from '@utils/followerReading';
+import { LATEST_FOLLOWER_READINGS, followerReadingWrite } from '@utils/followerReadingWriter';
+import { updateCreatorTier } from '@services/creditTierService';
 import { computeChanges, FieldMapping } from '@utils/campaignLogDiff';
 import { campaignHasClient, isClientUser } from '@utils/campaignFlow';
 import {
@@ -153,31 +156,6 @@ const emitCreatorCampaignMembershipUpdated = ({
   }
 
   getIo().to(campaignId).emit(CREATOR_CAMPAIGN_MEMBERSHIP_UPDATED_EVENT, payload);
-};
-
-// A connected account counts as a media kit only once its stats are saved. A
-// token-only row (stats sync failed) falls back to the manual numbers.
-const hasPlatformMediaKitStats = (creator: any, platform: SocialPlatform): boolean =>
-  platform === 'tiktok' ? creator?.tiktokUser?.follower_count != null : creator?.instagramUser?.followers_count != null;
-
-const getFollowerForPlatform = (creator: any, platform: SocialPlatform): number => {
-  const instagramFollowers = creator?.instagramUser?.followers_count || 0;
-  const tiktokFollowers = creator?.tiktokUser?.follower_count || 0;
-  const hasInstagramConnected = hasPlatformMediaKitStats(creator, 'instagram');
-  const hasTiktokConnected = hasPlatformMediaKitStats(creator, 'tiktok');
-  const manualInstagramFollowers = creator?.manualInstagramFollowerCount || 0;
-  const manualTiktokFollowers = creator?.manualTiktokFollowerCount || 0;
-
-  // Threads has no connected account and no per-platform manual count.
-  if (platform === 'threads') return 0;
-
-  if (platform === 'tiktok') {
-    if (hasTiktokConnected) return tiktokFollowers;
-    return manualTiktokFollowers || 0;
-  }
-
-  if (hasInstagramConnected) return instagramFollowers;
-  return manualInstagramFollowers || 0;
 };
 
 interface image {
@@ -3266,11 +3244,17 @@ export const creatorMakePitch = async (req: Request, res: Response) => {
         if (!isNaN(followerCountInt) && followerCountInt > 0) {
           await prisma.creator.update({
             where: { userId: id as string },
-            data: { manualFollowerCount: followerCountInt },
+            data: followerReadingWrite({
+              platform: null,
+              followerCount: followerCountInt,
+              source: 'CREATOR_TYPED',
+              actorId: id as string,
+              campaignId,
+              includeGeneral: true,
+            }),
           });
 
           // Recalculate and update creator's credit tier based on new follower count
-          const { updateCreatorTier } = require('@services/creditTierService');
           await updateCreatorTier(id as string);
         }
       } catch (error) {
@@ -7233,6 +7217,7 @@ export const creatorAgreements = async (req: Request, res: Response) => {
               include: {
                 instagramUser: true,
                 tiktokUser: true,
+                ...LATEST_FOLLOWER_READINGS,
                 creditTier: {
                   select: {
                     id: true,
@@ -7415,7 +7400,17 @@ export const sendAdditionalAgreement = async (req: Request, res: Response) => {
     for (const creatorInput of creators) {
       const user = await prisma.user.findUnique({
         where: { id: creatorInput.userId },
-        include: { creator: { select: { isGuest: true } } },
+        include: {
+          creator: {
+            select: {
+              isGuest: true,
+              manualInstagramFollowerCount: true,
+              manualTiktokFollowerCount: true,
+              instagramUser: { select: { followers_count: true } },
+              tiktokUser: { select: { follower_count: true } },
+            },
+          },
+        },
       });
       if (!user) {
         return res.status(404).json({ message: `Creator ${creatorInput.userId} not found.` });
@@ -7465,9 +7460,10 @@ export const sendAdditionalAgreement = async (req: Request, res: Response) => {
           : await resolveAgreedTier(
               creatorInput.userId,
               normalizedPlatform,
-              // A Threads count lives only on the shortlist snapshot, never on the creator.
               creatorInput.followerCount ||
-                (normalizedPlatform === 'threads' ? Number(shortlisted?.followerCount) || null : null),
+                resolveFollowerReading({ platform: normalizedPlatform, creator: user.creator, shortlist: shortlisted })
+                  .followerCount ||
+                null,
             );
         if (!tier) {
           return res.status(400).json({
@@ -7779,11 +7775,17 @@ export const draftPitch = async (req: Request, res: Response) => {
         if (!isNaN(followerCountInt) && followerCountInt > 0) {
           await prisma.creator.update({
             where: { userId: user?.id },
-            data: { manualFollowerCount: followerCountInt },
+            data: followerReadingWrite({
+              platform: null,
+              followerCount: followerCountInt,
+              source: 'CREATOR_TYPED',
+              actorId: user?.id,
+              campaignId,
+              includeGeneral: true,
+            }),
           });
 
           // Recalculate and update creator's credit tier based on new follower count
-          const { updateCreatorTier } = require('@services/creditTierService');
           await updateCreatorTier(user?.id as string);
         }
       }
@@ -11015,15 +11017,6 @@ export const shortlistCreatorV3 = async (req: Request, res: Response) => {
             `Updating ${selectedPlatform} manual follower count for creator ${user.id} to ${persistedFollowerCount} (${followerDecision.source})`,
           );
 
-          const tier = await tx.creditTier.findFirst({
-            where: {
-              isActive: true,
-              minFollowers: { lte: persistedFollowerCount },
-              OR: [{ maxFollowers: { gte: persistedFollowerCount } }, { maxFollowers: null }],
-            },
-            orderBy: [{ minFollowers: 'desc' }],
-          });
-
           // Verified scrape data remains authoritative for linked rows.
           // Receipt-free rows use the engagement rate parsed above. The
           // platform-specific column is only used without a connected kit.
@@ -11039,16 +11032,17 @@ export const shortlistCreatorV3 = async (req: Request, res: Response) => {
           await tx.creator.update({
             where: { userId: user.id },
             data: {
-              ...(selectedPlatform === 'instagram'
-                ? { manualInstagramFollowerCount: persistedFollowerCount }
-                : { manualTiktokFollowerCount: persistedFollowerCount }),
-              ...rateData,
-              ...(tier && {
-                creditTierId: tier.id,
-                tierUpdatedAt: new Date(),
+              ...followerReadingWrite({
+                platform: selectedPlatform,
+                followerCount: persistedFollowerCount,
+                source: followerDecision.source === 'scrape' ? 'SCRAPE' : 'ADMIN_TYPED',
+                actorId: userId,
+                campaignId,
               }),
+              ...rateData,
             },
           });
+          await updateCreatorTier(user.id, tx);
         }
 
         const connectedEngagementRate = isThreads
@@ -12254,32 +12248,24 @@ export const shortlistGuestCreators = async (req: Request, res: Response) => {
 
         if (guest.followerCount) {
           const parsedFollowerCount = guest.followerCount;
-          // Find tier by follower count using transaction client to avoid timeout
-          const tier = await tx.creditTier.findFirst({
-            where: {
-              isActive: true,
-              minFollowers: { lte: parsedFollowerCount },
-              OR: [{ maxFollowers: { gte: parsedFollowerCount } }, { maxFollowers: null }],
-            },
-            orderBy: [{ minFollowers: 'desc' }],
-          });
 
           await tx.creator.update({
             where: { userId },
             data: {
               // `manualFollowerCount` is the single column the UI reads, so
-              // both write paths keep it in step. The platform-specific
-              // columns stay as extra detail. See risk R2.
-              // Threads has no platform column.
-              manualFollowerCount: parsedFollowerCount,
-              ...(selectedPlatform === 'instagram' ? { manualInstagramFollowerCount: parsedFollowerCount } : {}),
-              ...(selectedPlatform === 'tiktok' ? { manualTiktokFollowerCount: parsedFollowerCount } : {}),
-              ...(tier && {
-                creditTierId: tier.id,
-                tierUpdatedAt: new Date(),
+              // both write paths keep it in step. Threads has no platform column.
+              ...followerReadingWrite({
+                platform: selectedPlatform,
+                followerCount: parsedFollowerCount,
+                source: guest.extraction?.kind === 'ready' ? 'SCRAPE' : 'ADMIN_TYPED',
+                actorId: adminId,
+                campaignId,
+                includeGeneral: true,
               }),
             },
           });
+          // Uses the transaction client to avoid a timeout.
+          await updateCreatorTier(userId, tx);
         }
 
         // Check if guest has already been shortlisted
