@@ -8,6 +8,7 @@ import { ApproverDecisionConflictError, applyApproverDecisionTx } from '@control
 import { LATEST_SCRAPE_EVIDENCE, normalizePitchStatusForV4 } from '@controllers/pitchController';
 import { withScrapedEvidence } from '@services/guestProfileExtraction/selectedPostStats';
 import { getSheet } from '../campaign-sheet/campaign-sheet.service';
+import { getClientFields } from '../campaign-field';
 import { createLinkNote, getLinkThread, getSummary } from '../creator-note/creator-note.service';
 
 export class SheetApprovalError extends Error {
@@ -262,7 +263,7 @@ const publicCreatorInclude = {
 export const getPublicSheet = async (token: string) => {
   const link = await findUsableLink(token);
 
-  const [campaign, allPitches, tiers, sheet, actions, notes] = await Promise.all([
+  const [campaign, allPitches, tiers, sheet, actions, notes, fields] = await Promise.all([
     prisma.campaign.findUnique({
       where: { id: link.campaignId },
       select: {
@@ -322,8 +323,11 @@ export const getPublicSheet = async (token: string) => {
       orderBy: { createdAt: 'desc' },
       select: { pitchId: true, action: true, approverName: true, createdAt: true },
     }),
-    // Latest note per creator for the Comments column (read state doesn't apply to a visitor).
-    getSummary(link.campaignId, ''),
+    // Latest client-thread comment per creator for the Comments column (read state doesn't apply
+    // to a visitor; internal admin notes never reach the link).
+    getSummary(link.campaignId, '', 'client'),
+    // Custom columns, minus what admins hid from the client (the link sees what the client sees).
+    getClientFields(link.campaignId),
   ]);
 
   if (!campaign) throw new SheetApprovalError(404, 'Campaign not found');
@@ -340,6 +344,7 @@ export const getPublicSheet = async (token: string) => {
     pitches: pitches.map(toPublicPitch),
     tiers,
     sheet: { options: sheet.options, values: sheet.values, statuses: sheet.statuses },
+    fields,
     actions,
     notes,
   };
