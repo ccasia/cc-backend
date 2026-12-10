@@ -91,6 +91,7 @@ model User {
   releaseNotesCreated               ReleaseNote[]                      @relation("ReleaseNoteCreatedBy")
   appVersionPoliciesUpdated         AppVersionPolicy[]                 @relation("AppVersionPolicyUpdatedBy")
   submissionReviewLinksCreated      SubmissionReviewLink[]             @relation("SubmissionReviewLinkCreatedBy")
+  submissionReviewSettings          SubmissionReviewSettings[]         @relation("SubmissionReviewSettingsCreator")
   submissionReviewer                SubmissionReviewer?                @relation("SubmissionReviewerUser")
   resetPasswordToken                ResetPasswordToken?
   seenMessages                      SeenMessage[]
@@ -790,6 +791,7 @@ model Campaign {
   shortlisted                   ShortListedCreator[]
   submission                    Submission[]
   submissionPostingUrls         SubmissionPostingUrl[]
+  submissionReviewSettings      SubmissionReviewSettings[]
   thread                        Thread?
   uploadSessions                UploadSession[]
   video                         Video[]
@@ -1862,20 +1864,41 @@ model PublicFeedback {
 /// while the submission is SENT_TO_CLIENT. One per submission: copying again returns the same
 /// token; revoking and copying rotates it. Never expires.
 model SubmissionReviewLink {
-  id                  String               @id @default(cuid())
-  token               String               @unique
-  submissionId        String               @unique
-  createdById         String
-  allowComments       Boolean              @default(true)
-  allowApprovals      Boolean              @default(true)
+  id           String                   @id @default(cuid())
+  token        String                   @unique
+  submissionId String                   @unique
+  /// The creator's settings in this campaign, shared by all of their links
+  settingsId   String
+  createdById  String
+  revokedAt    DateTime?
+  createdAt    DateTime                 @default(now())
+  updatedAt    DateTime                 @updatedAt
+  submission   Submission               @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  settings     SubmissionReviewSettings @relation(fields: [settingsId], references: [id], onDelete: Cascade)
+  createdBy    User                     @relation("SubmissionReviewLinkCreatedBy", fields: [createdById], references: [id])
+  reviewers    SubmissionReviewer[]
+
+  @@index([settingsId])
+}
+
+/// Review link settings for one creator in one campaign, shared by all of their submissions'
+/// links: the same switches, one passphrase (unlocking one link unlocks them all), and turning
+/// off cuts every link.
+model SubmissionReviewSettings {
+  id                  String                 @id @default(cuid())
+  campaignId          String
+  creatorId           String
+  allowComments       Boolean                @default(true)
+  allowApprovals      Boolean                @default(true)
   /// Encrypted, so admins can see it (see src/modules/submission-review/submission-review.passphrase.ts). Null: no passphrase.
   passphraseEncrypted String?
-  revokedAt           DateTime?
-  createdAt           DateTime             @default(now())
-  updatedAt           DateTime             @updatedAt
-  submission          Submission           @relation(fields: [submissionId], references: [id], onDelete: Cascade)
-  createdBy           User                 @relation("SubmissionReviewLinkCreatedBy", fields: [createdById], references: [id])
-  reviewers           SubmissionReviewer[]
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+  campaign            Campaign               @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  creator             User                   @relation("SubmissionReviewSettingsCreator", fields: [creatorId], references: [id], onDelete: Cascade)
+  links               SubmissionReviewLink[]
+
+  @@unique([campaignId, creatorId])
 }
 
 /// Someone acting through a review link, by the email they verified with a code. Each gets its

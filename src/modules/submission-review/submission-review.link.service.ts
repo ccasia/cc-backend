@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { Prisma, SubmissionReviewLink } from '@prisma/client';
+import { Prisma, SubmissionReviewLink, SubmissionReviewSettings } from '@prisma/client';
 import { prisma } from '@/src/prisma/prisma';
 import { decryptPassphrase, encryptPassphrase } from './submission-review.passphrase';
 
@@ -20,21 +20,6 @@ export const buildReviewLinkUrl = (token: string) => {
   return `${baseUrl}/public/submission-review/${token}`;
 };
 
-export const toReviewLinkResponse = (link: SubmissionReviewLink | null) =>
-  link
-    ? {
-        url: link.revokedAt ? null : buildReviewLinkUrl(link.token),
-        createdAt: link.createdAt,
-        updatedAt: link.updatedAt,
-        revokedAt: link.revokedAt,
-        allowComments: link.allowComments,
-        allowApprovals: link.allowApprovals,
-        hasPassphrase: link.passphraseEncrypted !== null,
-        // Admin-only responses: the admin who shares the link passes this on to the client
-        passphrase: link.passphraseEncrypted ? decryptPassphrase(link.passphraseEncrypted) : null,
-      }
-    : null;
-
 export interface ReviewLinkSettings {
   allowComments?: boolean;
   allowApprovals?: boolean;
@@ -49,7 +34,7 @@ const PASSPHRASE_MAX_LENGTH = 128;
 const findReviewableSubmission = async (submissionId: string) => {
   const submission = await prisma.submission.findUnique({
     where: { id: submissionId },
-    select: { id: true, submissionVersion: true, reviewLink: true },
+    select: { id: true, submissionVersion: true, campaignId: true, userId: true, reviewLink: true },
   });
 
   if (!submission) throw new ReviewLinkError(404, 'Submission not found');
@@ -60,69 +45,138 @@ const findReviewableSubmission = async (submissionId: string) => {
   return submission;
 };
 
-export const getReviewLink = async (submissionId: string) => {
-  const submission = await findReviewableSubmission(submissionId);
-  return submission.reviewLink;
-};
+type ReviewableSubmission = Awaited<ReturnType<typeof findReviewableSubmission>>;
 
-/**
- * Returns the submission's active link, creating it on first use.
- * A revoked link is rotated to a fresh token so the old URL stays dead.
- */
-export const getOrCreateReviewLink = async (submissionId: string, adminId: string) => {
-  const { reviewLink } = await findReviewableSubmission(submissionId);
+const creatorKey = (submission: ReviewableSubmission) => ({
+  campaignId: submission.campaignId,
+  creatorId: submission.userId,
+});
 
-  if (reviewLink && !reviewLink.revokedAt) return reviewLink;
-
-  if (reviewLink) {
-    return prisma.submissionReviewLink.update({
-      where: { id: reviewLink.id },
-      data: { token: generateToken(), revokedAt: null, createdById: adminId },
-    });
-  }
+/** The creator's settings in this campaign, made with the defaults the first time. */
+const findOrCreateSettings = async (submission: ReviewableSubmission) => {
+  const where = { campaignId_creatorId: creatorKey(submission) };
+  const existing = await prisma.submissionReviewSettings.findUnique({ where });
+  if (existing) return existing;
 
   try {
-    return await prisma.submissionReviewLink.create({
-      data: { submissionId, token: generateToken(), createdById: adminId },
-    });
+    return await prisma.submissionReviewSettings.create({ data: creatorKey(submission) });
   } catch (error) {
-    // Two CS copying at once: the loser reads the winner's link
+    // Made by another request at the same moment: use that one
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-      return prisma.submissionReviewLink.findUniqueOrThrow({ where: { submissionId } });
+      return prisma.submissionReviewSettings.findUniqueOrThrow({ where });
     }
     throw error;
   }
 };
 
-export const revokeReviewLink = async (submissionId: string) => {
-  const { reviewLink } = await findReviewableSubmission(submissionId);
+const settingsResponse = (settings: SubmissionReviewSettings | null) => ({
+  allowComments: settings?.allowComments ?? true,
+  allowApprovals: settings?.allowApprovals ?? true,
+  hasPassphrase: Boolean(settings?.passphraseEncrypted),
+  // Admin-only responses: the admin who shares the links passes this on to the client
+  passphrase: settings?.passphraseEncrypted ? decryptPassphrase(settings.passphraseEncrypted) : null,
+});
 
-  if (!reviewLink || reviewLink.revokedAt) return reviewLink;
+const linkResponse = (link: SubmissionReviewLink | null) =>
+  link
+    ? {
+        url: link.revokedAt ? null : buildReviewLinkUrl(link.token),
+        createdAt: link.createdAt,
+        updatedAt: link.updatedAt,
+        revokedAt: link.revokedAt,
+      }
+    : null;
 
-  return prisma.submissionReviewLink.update({
-    where: { id: reviewLink.id },
-    data: { revokedAt: new Date() },
+/**
+ * What the admin side shows for a submission: its own link, and its creator's settings in the
+ * campaign with how many of their links are live (what turning off would cut).
+ */
+const reviewLinkState = async (submission: ReviewableSubmission, link: SubmissionReviewLink | null) => {
+  const settings = await prisma.submissionReviewSettings.findUnique({
+    where: { campaignId_creatorId: creatorKey(submission) },
   });
+  const activeLinks = settings
+    ? await prisma.submissionReviewLink.count({ where: { settingsId: settings.id, revokedAt: null } })
+    : 0;
+  return { link: linkResponse(link), settings: settingsResponse(settings), activeLinks };
 };
 
-export const updateReviewLinkSettings = async (submissionId: string, settings: ReviewLinkSettings) => {
-  const { reviewLink } = await findReviewableSubmission(submissionId);
-  if (!reviewLink) throw new ReviewLinkError(404, 'This submission has no review link yet');
+export type ReviewLinkState = Awaited<ReturnType<typeof reviewLinkState>>;
+
+export const getReviewLink = async (submissionId: string) => {
+  const submission = await findReviewableSubmission(submissionId);
+  return reviewLinkState(submission, submission.reviewLink);
+};
+
+/**
+ * Returns the submission's active link, creating it on first use under its creator's settings.
+ * A revoked link is rotated to a fresh token so the old URL stays dead.
+ */
+export const getOrCreateReviewLink = async (submissionId: string, adminId: string) => {
+  const submission = await findReviewableSubmission(submissionId);
+  const { reviewLink } = submission;
+
+  let link = reviewLink;
+  if (reviewLink?.revokedAt) {
+    link = await prisma.submissionReviewLink.update({
+      where: { id: reviewLink.id },
+      data: { token: generateToken(), revokedAt: null, createdById: adminId },
+    });
+  } else if (!reviewLink) {
+    const settings = await findOrCreateSettings(submission);
+    try {
+      link = await prisma.submissionReviewLink.create({
+        data: { submissionId, settingsId: settings.id, token: generateToken(), createdById: adminId },
+      });
+    } catch (error) {
+      // Two CS copying at once: the loser reads the winner's link
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')) throw error;
+      link = await prisma.submissionReviewLink.findUniqueOrThrow({ where: { submissionId } });
+    }
+  }
+
+  return reviewLinkState(submission, link);
+};
+
+/** Turns off every live link of the submission's creator in its campaign. */
+export const revokeCreatorReviewLinks = async (submissionId: string) => {
+  const submission = await findReviewableSubmission(submissionId);
+  const settings = await prisma.submissionReviewSettings.findUnique({
+    where: { campaignId_creatorId: creatorKey(submission) },
+  });
+
+  if (settings) {
+    await prisma.submissionReviewLink.updateMany({
+      where: { settingsId: settings.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+  }
+
+  const link = submission.reviewLink && (await prisma.submissionReviewLink.findUnique({ where: { submissionId } }));
+  return reviewLinkState(submission, link);
+};
+
+/** Changes the creator's settings, for all of their links in the campaign (and later ones). */
+export const updateReviewLinkSettings = async (submissionId: string, changes: ReviewLinkSettings) => {
+  const submission = await findReviewableSubmission(submissionId);
 
   const data: { allowComments?: boolean; allowApprovals?: boolean; passphraseEncrypted?: string | null } = {};
 
-  if (settings.allowComments !== undefined) data.allowComments = settings.allowComments;
-  if (settings.allowApprovals !== undefined) data.allowApprovals = settings.allowApprovals;
+  if (changes.allowComments !== undefined) data.allowComments = changes.allowComments;
+  if (changes.allowApprovals !== undefined) data.allowApprovals = changes.allowApprovals;
 
-  if (settings.passphrase === null) {
+  if (changes.passphrase === null) {
     data.passphraseEncrypted = null;
-  } else if (settings.passphrase !== undefined) {
-    const passphrase = settings.passphrase.trim();
+  } else if (changes.passphrase !== undefined) {
+    const passphrase = changes.passphrase.trim();
     if (passphrase.length < PASSPHRASE_MIN_LENGTH || passphrase.length > PASSPHRASE_MAX_LENGTH) {
       throw new ReviewLinkError(400, `Passphrase must be ${PASSPHRASE_MIN_LENGTH}-${PASSPHRASE_MAX_LENGTH} characters`);
     }
     data.passphraseEncrypted = encryptPassphrase(passphrase);
   }
 
-  return prisma.submissionReviewLink.update({ where: { id: reviewLink.id }, data });
+  const settings = await findOrCreateSettings(submission);
+  await prisma.submissionReviewSettings.update({ where: { id: settings.id }, data });
+
+  return reviewLinkState(submission, submission.reviewLink);
 };
