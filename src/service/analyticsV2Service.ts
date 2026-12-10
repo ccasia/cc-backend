@@ -3470,9 +3470,9 @@ export const getCSMWorkloadDetailData = async (adminUserId: string, startDate?: 
       SELECT ct.name
       FROM "CreditTier" ct
       WHERE ct."isActive" = true
-        AND ct."minFollowers" <= COALESCE(ig.followers_count, c."manualInstagramFollowerCount", 0)
-        AND COALESCE(ig.followers_count, c."manualInstagramFollowerCount", 0) > 0
-        AND (ct."maxFollowers" IS NULL OR ct."maxFollowers" >= COALESCE(ig.followers_count, c."manualInstagramFollowerCount", 0))
+        AND ct."minFollowers" <= COALESCE(NULLIF(ig.followers_count, 0), c."manualInstagramFollowerCount", 0)
+        AND COALESCE(NULLIF(ig.followers_count, 0), c."manualInstagramFollowerCount", 0) > 0
+        AND (ct."maxFollowers" IS NULL OR ct."maxFollowers" >= COALESCE(NULLIF(ig.followers_count, 0), c."manualInstagramFollowerCount", 0))
       ORDER BY ct."minFollowers" DESC
       LIMIT 1
     ) ig_tier ON true
@@ -3480,9 +3480,9 @@ export const getCSMWorkloadDetailData = async (adminUserId: string, startDate?: 
       SELECT ct.name
       FROM "CreditTier" ct
       WHERE ct."isActive" = true
-        AND ct."minFollowers" <= COALESCE(tt.follower_count, c."manualTiktokFollowerCount", 0)
-        AND COALESCE(tt.follower_count, c."manualTiktokFollowerCount", 0) > 0
-        AND (ct."maxFollowers" IS NULL OR ct."maxFollowers" >= COALESCE(tt.follower_count, c."manualTiktokFollowerCount", 0))
+        AND ct."minFollowers" <= COALESCE(NULLIF(tt.follower_count, 0), c."manualTiktokFollowerCount", 0)
+        AND COALESCE(NULLIF(tt.follower_count, 0), c."manualTiktokFollowerCount", 0) > 0
+        AND (ct."maxFollowers" IS NULL OR ct."maxFollowers" >= COALESCE(NULLIF(tt.follower_count, 0), c."manualTiktokFollowerCount", 0))
       ORDER BY ct."minFollowers" DESC
       LIMIT 1
     ) tt_tier ON true

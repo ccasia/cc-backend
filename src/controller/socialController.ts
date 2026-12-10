@@ -33,6 +33,7 @@ import connection from '../config/redis';
 import { getIo } from '../config/socket';
 import { prisma } from '@/src/prisma/prisma';
 import { isCurrentLink } from '@services/postMetricsScrape/postMetricsScrapeService';
+import { updateCreatorTier } from '@services/creditTierService';
 
 // Type definitions
 export interface UrlData {
@@ -73,7 +74,6 @@ export type ComparisonResult = Record<string, MetricComparison>;
 
 // const CODE_VERIFIER = 'your_unique_code_verifier';
 // const CODE_CHALLENGE = 'SHA256_hash_of_code_verifier';
-
 
 // Memory cache for campaign averages
 const campaignAveragesCache = new Map();
@@ -364,7 +364,6 @@ export const instagramMobileCallback = async (req: Request, res: Response) => {
 
     // ---- Phase 3: non-critical follow-up, AFTER commit ----
     try {
-      const { updateCreatorTier } = require('@services/creditTierService');
       await updateCreatorTier(userId);
     } catch (tierError) {
       console.error('Failed to update credit tier after Instagram connect:', tierError);
@@ -530,7 +529,6 @@ export const redirectTiktokAfterAuth = async (req: Request, res: Response) => {
 
       // Update creator's credit tier after TikTok follower data changes
       try {
-        const { updateCreatorTier } = require('@services/creditTierService');
         await updateCreatorTier(userId);
       } catch (tierError) {
         console.error('Failed to update credit tier after TikTok connect:', tierError);
@@ -731,6 +729,9 @@ export const handleDisconnectTiktok = async (req: Request, res: Response) => {
           creatorId: creator.id,
         },
       });
+
+      // The tier may have come from the TikTok count that is now gone.
+      await updateCreatorTier(creator.userId, tx);
     });
 
     return res.status(200).json({ message: 'TikTok account disconnected successfully' });
@@ -1029,7 +1030,6 @@ export const instagramCallback = async (req: Request, res: Response) => {
 
     // Update creator's credit tier after Instagram follower data changes
     try {
-      const { updateCreatorTier } = require('@services/creditTierService');
       await updateCreatorTier(userId);
     } catch (tierError) {
       console.error('Failed to update credit tier after Instagram connect:', tierError);
@@ -1160,6 +1160,9 @@ export const removeInstagramPermissions = async (req: Request, res: Response) =>
         id: updatedCreator.instagramUser?.id,
       },
     });
+
+    // The tier may have come from the Instagram count that is now gone.
+    await updateCreatorTier(userId);
 
     return res.status(200).json({ message: 'Successfully revoke permission' });
   } catch (error) {
@@ -1350,7 +1353,6 @@ export const syncInstagramMediaKit = async (creatorId: string, userId: string, a
 
   // Update creator's credit tier after Instagram follower data changes
   try {
-    const { updateCreatorTier } = require('@services/creditTierService');
     await updateCreatorTier(userId);
   } catch (tierError) {
     console.error('Failed to update credit tier after Instagram media kit refresh:', tierError);
@@ -1722,7 +1724,6 @@ export const getTikTokMediaKit = async (req: Request, res: Response) => {
 
     // Update creator's credit tier after TikTok follower data changes
     try {
-      const { updateCreatorTier } = require('@services/creditTierService');
       await updateCreatorTier(userId);
     } catch (tierError) {
       console.error('Failed to update credit tier after TikTok media kit refresh:', tierError);
