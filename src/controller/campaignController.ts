@@ -94,6 +94,7 @@ import getCountry from '@utils/getCountry';
 // import { applyCreditCampiagn } from '@services/packageService';
 import { sendShortlistEmailToClients, ShortlistedCreatorInput } from '@services/notificationService';
 import { calculateAverageMetrics } from '@utils/averagingMetrics';
+import { resolveShortlistFollowerCount, shouldPersistShortlistFollowerCount } from '@utils/shortlistFollowerUtils';
 import { computeChanges, FieldMapping } from '@utils/campaignLogDiff';
 import { campaignHasClient, isClientUser } from '@utils/campaignFlow';
 import {
@@ -10990,68 +10991,58 @@ export const shortlistCreatorV3 = async (req: Request, res: Response) => {
           });
         }
 
-        // If manual follower count provided, ALWAYS update the creator's manualFollowerCount and tier
-        // This allows admins to correct follower count mistakes when re-adding creators
-        if (isThreads) {
-          // A Threads count lives only on the pitch and shortlist snapshots,
-          // never in the creator's Instagram/TikTok columns or live tier.
-          const parsedThreadsFollowers = verified?.followerCount ?? parseFollowerCount(submittedFollowerCount);
-          resolvedFollowerCount = typeof parsedThreadsFollowers === 'number' ? parsedThreadsFollowers : 0;
-        } else if (submittedFollowerCount && submittedFollowerCount > 0) {
-          const creatorRecord = await tx.creator.findUnique({
-            where: { userId: user.id },
-            include: { instagramUser: true, tiktokUser: true },
+        // A Threads count lives only on the pitch and shortlist snapshots, never in the creator's
+        // Instagram/TikTok columns or live tier. See resolveShortlistFollowerCount for the order.
+        const followerDecision = resolveShortlistFollowerCount({
+          isThreads,
+          verified,
+          submittedFollowerCount,
+          hasPlatformMediaKit,
+          storedFollowerCount: isThreads ? 0 : getFollowerForPlatform(user.creator, selectedPlatform),
+        });
+        resolvedFollowerCount = followerDecision.followerCount;
+        const isScrapePending = followerDecision.source === 'scrape_pending';
+
+        if (shouldPersistShortlistFollowerCount(followerDecision, { isThreads, hasPlatformMediaKit })) {
+          const persistedFollowerCount = followerDecision.followerCount;
+          console.log(
+            `Updating ${selectedPlatform} manual follower count for creator ${user.id} to ${persistedFollowerCount} (${followerDecision.source})`,
+          );
+
+          const tier = await tx.creditTier.findFirst({
+            where: {
+              isActive: true,
+              minFollowers: { lte: persistedFollowerCount },
+              OR: [{ maxFollowers: { gte: persistedFollowerCount } }, { maxFollowers: null }],
+            },
+            orderBy: [{ minFollowers: 'desc' }],
           });
 
-          if (creatorRecord && hasPlatformMediaKit) {
-            resolvedFollowerCount = getFollowerForPlatform(creatorRecord, selectedPlatform);
-          } else if (creatorRecord && !hasPlatformMediaKit) {
-            console.log(
-              `Updating ${selectedPlatform} manual follower count for creator ${user.id} to ${submittedFollowerCount}`,
-            );
+          // Verified scrape data remains authoritative for linked rows.
+          // Receipt-free rows use the engagement rate parsed above. The
+          // platform-specific column is only used without a connected kit.
+          const engagementRate = verified?.engagementRate ?? manualEngagementRate;
+          const numericEngagementRate = engagementRate != null ? Number(engagementRate) : null;
+          const rateData =
+            numericEngagementRate != null && Number.isFinite(numericEngagementRate)
+              ? selectedPlatform === 'instagram'
+                ? { manualInstagramEngagementRate: numericEngagementRate }
+                : { manualTiktokEngagementRate: numericEngagementRate }
+              : {};
 
-            const tier = await tx.creditTier.findFirst({
-              where: {
-                isActive: true,
-                minFollowers: { lte: submittedFollowerCount },
-                OR: [{ maxFollowers: { gte: submittedFollowerCount } }, { maxFollowers: null }],
-              },
-              orderBy: [{ minFollowers: 'desc' }],
-            });
-
-            // Verified scrape data remains authoritative for linked rows.
-            // Receipt-free rows use the engagement rate parsed above. The
-            // platform-specific column is only used without a connected kit.
-            const engagementRate = verified?.engagementRate ?? manualEngagementRate;
-            const numericEngagementRate = engagementRate != null ? Number(engagementRate) : null;
-            const rateData =
-              numericEngagementRate != null && Number.isFinite(numericEngagementRate)
-                ? selectedPlatform === 'instagram'
-                  ? { manualInstagramEngagementRate: numericEngagementRate }
-                  : { manualTiktokEngagementRate: numericEngagementRate }
-                : {};
-
-            await tx.creator.update({
-              where: { userId: user.id },
-              data: {
-                ...(selectedPlatform === 'instagram'
-                  ? { manualInstagramFollowerCount: submittedFollowerCount }
-                  : { manualTiktokFollowerCount: submittedFollowerCount }),
-                ...rateData,
-                ...(tier && {
-                  creditTierId: tier.id,
-                  tierUpdatedAt: new Date(),
-                }),
-              },
-            });
-            resolvedFollowerCount = submittedFollowerCount;
-          }
-        } else {
-          resolvedFollowerCount = getFollowerForPlatform(user.creator, selectedPlatform);
-        }
-
-        if (!resolvedFollowerCount) {
-          resolvedFollowerCount = getFollowerForPlatform(user.creator, selectedPlatform);
+          await tx.creator.update({
+            where: { userId: user.id },
+            data: {
+              ...(selectedPlatform === 'instagram'
+                ? { manualInstagramFollowerCount: persistedFollowerCount }
+                : { manualTiktokFollowerCount: persistedFollowerCount }),
+              ...rateData,
+              ...(tier && {
+                creditTierId: tier.id,
+                tierUpdatedAt: new Date(),
+              }),
+            },
+          });
         }
 
         const connectedEngagementRate = isThreads
@@ -11099,7 +11090,12 @@ export const shortlistCreatorV3 = async (req: Request, res: Response) => {
             where: { id: existingPitch.id },
             data: {
               selectedPlatform,
-              ...(resolvedFollowerCount > 0 ? { followerCount: String(resolvedFollowerCount) } : {}),
+              // A running scrape fills the count when it finishes, but only into an empty field.
+              ...(isScrapePending
+                ? { followerCount: null }
+                : resolvedFollowerCount > 0
+                  ? { followerCount: String(resolvedFollowerCount) }
+                  : {}),
               // Scraped rates keep their verified value. For receipt-free
               // rows, connected data wins; otherwise use the parsed manual rate.
               ...(pitchEngagementRate !== undefined ? { engagementRate: pitchEngagementRate } : {}),
@@ -11244,6 +11240,8 @@ export const shortlistCreatorV3 = async (req: Request, res: Response) => {
                 isAgreementReady: false,
                 selectedPlatform,
                 followerCount: resolvedFollowerCount > 0 ? resolvedFollowerCount : null,
+                // A tier saved from an older count would be reused by agreements over the new scrape.
+                ...(campaign.isCreditTier && isScrapePending && { creditPerVideo: null, creditTierId: null }),
                 ...(campaign.isCreditTier &&
                   creditPerVideo !== null && {
                     creditPerVideo,
