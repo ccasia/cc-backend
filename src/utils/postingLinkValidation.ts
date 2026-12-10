@@ -7,28 +7,31 @@ const TIKTOK_HOSTS = ['tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok
 const INSTAGRAM_HOSTS = ['instagram.com', 'www.instagram.com', 'm.instagram.com'];
 const XHS_HOSTS = ['xiaohongshu.com', 'www.xiaohongshu.com'];
 const XHS_SHORT_HOSTS = ['xhslink.com', 'www.xhslink.com', 'xhslink.cn', 'www.xhslink.cn'];
+const THREADS_HOSTS = ['threads.com', 'www.threads.com', 'threads.net', 'www.threads.net'];
 
-const KNOWN_HOST_WITHOUT_SCHEME = /^(?:(?:www|m|vm|vt)\.)?(?:(?:tiktok|instagram|xiaohongshu)\.com|xhslink\.(?:com|cn))(?:[/?#]|$)/i;
+const KNOWN_HOST_WITHOUT_SCHEME =
+  /^(?:(?:www|m|vm|vt)\.)?(?:(?:tiktok|instagram|xiaohongshu|threads)\.com|xhslink\.(?:com|cn)|threads\.net)(?:[/?#]|$)/i;
 const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 const TIKTOK_POST_PATH = /^\/@[^/]+\/(?:video|photo)\/\d+/;
 const TIKTOK_SHORT_PATH = /^\/t\/[\w-]+/;
 const INSTAGRAM_POST_PATH = /^\/(?:[\w.]+\/)?(?:p|reels?|tv)\/[\w-]+/;
 const XHS_POST_PATH = /^\/(?:explore|discovery\/item|user\/profile\/\w+)\/\w+/;
+const THREADS_POST_PATH = /^\/(?:@[\w.]+\/post|share|t)\/[\w-]+/;
 
 /**
- * Validates one TikTok / Instagram / Xiaohongshu post link and returns it normalised: https:// added when
+ * Validates one TikTok / Instagram / Xiaohongshu / Threads post link and returns it normalised: https:// added when
  * missing, http upgraded. Throws PostingLinkError with a message the user can act on.
  */
 export function normalizePostingLink(rawLink: string): string {
   let value = rawLink.trim();
 
   const notALink = new PostingLinkError(
-    "isn't a TikTok, Instagram or Xiaohongshu link. Paste the post's link, e.g. https://www.tiktok.com/@name/video/123.",
+    "isn't a TikTok, Instagram, Xiaohongshu or Threads link. Paste the post's link, e.g. https://www.tiktok.com/@name/video/123.",
   );
 
   if (/\s/.test(value)) {
-    if (/(?:(?:tiktok|instagram|xiaohongshu)\.com|xhslink\.(?:com|cn))/i.test(value)) {
+    if (/(?:(?:tiktok|instagram|xiaohongshu|threads)\.com|xhslink\.(?:com|cn)|threads\.net)/i.test(value)) {
       throw new PostingLinkError('has a space in it. Paste just the link.');
     }
     throw notALink;
@@ -55,10 +58,11 @@ export function normalizePostingLink(rawLink: string): string {
   const path = url.pathname;
 
   if (TIKTOK_HOSTS.includes(host)) {
-    const isShortLink = host.startsWith('vm.') || host.startsWith('vt.') ? path.length > 1 : TIKTOK_SHORT_PATH.test(path);
+    const isShortLink =
+      host.startsWith('vm.') || host.startsWith('vt.') ? path.length > 1 : TIKTOK_SHORT_PATH.test(path);
     if (!isShortLink && !TIKTOK_POST_PATH.test(path)) {
       throw new PostingLinkError(
-        "is a TikTok link but not to a post. Open the video and copy its link (it has /video/ in it).",
+        'is a TikTok link but not to a post. Open the video and copy its link (it has /video/ in it).',
       );
     }
   } else if (INSTAGRAM_HOSTS.includes(host)) {
@@ -77,8 +81,14 @@ export function normalizePostingLink(rawLink: string): string {
     if (path.length <= 1) {
       throw new PostingLinkError("is an xhslink link but not to a post. Copy the post's share link.");
     }
+  } else if (THREADS_HOSTS.includes(host)) {
+    if (!THREADS_POST_PATH.test(path)) {
+      throw new PostingLinkError(
+        'is a Threads link but not to a post. Open the post and copy its link (it has /post/ in it).',
+      );
+    }
   } else {
-    throw new PostingLinkError(`is from ${host}. Only TikTok, Instagram and Xiaohongshu links are accepted.`);
+    throw new PostingLinkError(`is from ${host}. Only TikTok, Instagram, Xiaohongshu and Threads links are accepted.`);
   }
 
   return url.toString();
