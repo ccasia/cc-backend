@@ -47,7 +47,8 @@ import { isPrimaryInstance } from '@utils/instance';
 
 import { users } from '@utils/activeUsers';
 import { mobileRouter } from '@routes/mobile';
-import { canAccessCampaignNotes, notesRoom } from '@modules/creator-note/creator-note.service';
+import { allNotesRooms, getNoteRole, notesRoomFor } from '@modules/creator-note/creator-note.service';
+import { startMasterlistLive } from '@modules/masterlist-live';
 
 import jwt from 'jsonwebtoken';
 import { QueueEvents } from 'bullmq';
@@ -389,14 +390,18 @@ io.on('connection', (socket) => {
     if (!userId || typeof campaignId !== 'string' || !campaignId) return;
 
     try {
-      if (await canAccessCampaignNotes(userId, campaignId)) socket.join(notesRoom(campaignId));
+      // Admins and clients get separate rooms, so internal notes never reach a client.
+      const role = await getNoteRole(userId, campaignId);
+      if (role) socket.join(notesRoomFor(campaignId, role));
     } catch (error) {
       console.error('Error joining creator notes room:', error);
     }
   });
 
   socket.on('leave-campaign-notes', (campaignId: string) => {
-    if (typeof campaignId === 'string' && campaignId) socket.leave(notesRoom(campaignId));
+    if (typeof campaignId === 'string' && campaignId) {
+      allNotesRooms(campaignId).forEach((room) => socket.leave(room));
+    }
   });
 
   socket.on('cancel-processing', (data) => {
@@ -496,6 +501,9 @@ app.post('/video', (req: Request, res: Response) => {
 
 // Every API copy would receive these queue events, so only the primary copy relays them.
 // The Redis adapter still delivers its emits to sockets connected to any copy.
+// Live Master List: relays the database's 'masterlist_changed' notices to campaign rooms.
+startMasterlistLive();
+
 if (isPrimaryInstance) {
   const queueEvents = new QueueEvents('compression-queue', { connection: connection });
 

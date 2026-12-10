@@ -800,7 +800,9 @@ model Campaign {
   sheetOptions                  CampaignSheetOption[]
   sheetValues                   CampaignSheetValue[]
   sheetApprovalLinks            SheetApprovalLink[]
-  featuredVideos                CampaignFeaturedVideo[]
+  campaignFields                CampaignField[]
+  campaignTableViews            CampaignTableView[]
+  featuredVideos               CampaignFeaturedVideo[]
   insightOcrResults             InsightOcrResult[]
 }
 
@@ -3393,6 +3395,8 @@ model CreatorNote {
   guestAuthorName  String?
   guestAuthorEmail String?
   text             String
+  /// INTERNAL: admins only. CLIENT: the client's PICs and approval-link visitors write; admins can read.
+  thread           CreatorNoteThread @default(INTERNAL)
   mentions         String[]  @default([])
   isPinned         Boolean   @default(false)
   pinnedAt         DateTime?
@@ -3404,6 +3408,12 @@ model CreatorNote {
   author           User?     @relation("CreatorNoteAuthor", fields: [authorId], references: [id], onDelete: Cascade)
 
   @@index([campaignId, creatorId, createdAt])
+  @@index([campaignId, creatorId, thread, createdAt])
+}
+
+enum CreatorNoteThread {
+  INTERNAL
+  CLIENT
 }
 
 // A posted video an admin starred for the client's campaign overview. Either one post URL of a
@@ -3580,4 +3590,69 @@ model SourcingMessageLog {
   @@index([sourcedCreatorId, createdAt])
   @@index([sentByUserId])
   @@index([createdAt])
+}
+
+/// An admin-made column on a campaign's Master List Sheet, for details a campaign needs that the
+/// built-in columns don't cover. Archived, not deleted. (Angle and Recipe are built-in sheet
+/// columns: see CampaignSheetOption.)
+model CampaignField {
+  id          String               @id @default(cuid())
+  campaignId  String
+  name        String
+  type        CampaignFieldType
+  /// SELECT / MULTI_SELECT: { choices: [{ id, label, color }] }. CURRENCY: { currency }. Otherwise {}.
+  options     Json                 @default("{}")
+  createdById String?
+  archivedAt  DateTime?
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+  campaign    Campaign             @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  values      CampaignFieldValue[]
+
+  @@index([campaignId])
+}
+
+/// One creator's value in a CampaignField: a string, number, boolean or (MULTI_SELECT) a list of
+/// option ids, by field type. An empty cell has no row.
+model CampaignFieldValue {
+  id          String        @id @default(cuid())
+  fieldId     String
+  /// Copied from the field so a campaign's values load in one indexed query.
+  campaignId  String
+  /// The creator's User id.
+  creatorId   String
+  value       Json
+  updatedById String?
+  updatedAt   DateTime      @updatedAt
+  field       CampaignField @relation(fields: [fieldId], references: [id], onDelete: Cascade)
+
+  @@unique([fieldId, creatorId])
+  @@index([campaignId])
+}
+
+/// Per-campaign settings of one creator table, shared by every admin on the campaign.
+model CampaignTableView {
+  id           String   @id @default(cuid())
+  campaignId   String
+  /// Which table: "masterlist" for now.
+  tableKey     String
+  /// Columns the campaign's client doesn't see: "builtin:<sheet column key>" or "field:<CampaignField id>".
+  clientHidden String[] @default([])
+  updatedById  String?
+  updatedAt    DateTime @updatedAt
+  campaign     Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, tableKey])
+}
+
+enum CampaignFieldType {
+  TEXT
+  LONG_TEXT
+  NUMBER
+  CURRENCY
+  DATE
+  SELECT
+  MULTI_SELECT
+  CHECKBOX
+  URL
 }
