@@ -5,21 +5,23 @@ import {
 
 const pending = { followerCount: null, extraction: { kind: 'pending' } };
 const ready = (followerCount: number) => ({ followerCount, extraction: { kind: 'ready' } });
+const persisted = (decision: ReturnType<typeof resolveShortlistFollowerCount>) =>
+  shouldPersistShortlistFollowerCount(decision, { isThreads: false });
 
 describe('resolveShortlistFollowerCount', () => {
-  it('leaves the count empty while a scrape runs, even with a stale manual count on file', () => {
+  it('leaves the count empty while a scrape runs, even with a stale saved count on file', () => {
     // A TikTok shortlist saved her Instagram count as the TikTok one. The next scrape read 11,500,
     // but the save had already written 2,224, so the finished scrape could not replace it.
     const decision = resolveShortlistFollowerCount({
       isThreads: false,
       verified: pending,
       submittedFollowerCount: undefined,
-      hasPlatformMediaKit: false,
+      connectedFollowerCount: null,
       storedFollowerCount: 2224,
     });
 
     expect(decision).toEqual({ followerCount: 0, source: 'scrape_pending' });
-    expect(shouldPersistShortlistFollowerCount(decision, { isThreads: false, hasPlatformMediaKit: false })).toBe(false);
+    expect(persisted(decision)).toBe(false);
   });
 
   it('ignores a typed count while a scrape runs', () => {
@@ -28,70 +30,74 @@ describe('resolveShortlistFollowerCount', () => {
         isThreads: false,
         verified: pending,
         submittedFollowerCount: 2224,
-        hasPlatformMediaKit: false,
+        connectedFollowerCount: null,
         storedFollowerCount: 2224,
       }),
     ).toEqual({ followerCount: 0, source: 'scrape_pending' });
   });
 
-  it('takes a finished scrape over the stored manual count and saves it on the creator', () => {
+  it('takes a finished scrape over the saved count and keeps it on the creator', () => {
     const decision = resolveShortlistFollowerCount({
       isThreads: false,
       verified: ready(11500),
       submittedFollowerCount: 11500,
-      hasPlatformMediaKit: false,
+      connectedFollowerCount: null,
       storedFollowerCount: 2224,
     });
 
     expect(decision).toEqual({ followerCount: 11500, source: 'scrape' });
-    expect(shouldPersistShortlistFollowerCount(decision, { isThreads: false, hasPlatformMediaKit: false })).toBe(true);
+    expect(persisted(decision)).toBe(true);
   });
 
-  it('takes a scrape the admin chose over a connected media kit, without touching the manual column', () => {
+  it.each([
+    ['a finished scrape', ready(11500), undefined],
+    ['a running scrape', pending, undefined],
+    ['a typed count', undefined, 500],
+  ])('takes the connected account over %s', (_label, verified, submittedFollowerCount) => {
     const decision = resolveShortlistFollowerCount({
       isThreads: false,
-      verified: ready(11500),
-      submittedFollowerCount: undefined,
-      hasPlatformMediaKit: true,
-      storedFollowerCount: 9000,
+      verified,
+      submittedFollowerCount,
+      connectedFollowerCount: 9000,
+      storedFollowerCount: 2224,
     });
 
-    expect(decision).toEqual({ followerCount: 11500, source: 'scrape' });
-    expect(shouldPersistShortlistFollowerCount(decision, { isThreads: false, hasPlatformMediaKit: true })).toBe(false);
+    expect(decision).toEqual({ followerCount: 9000, source: 'connected' });
+    expect(persisted(decision)).toBe(false);
   });
 
-  it('uses the connected count when there is no scrape', () => {
+  it('falls through when the connected account reports no count', () => {
     expect(
       resolveShortlistFollowerCount({
         isThreads: false,
-        verified: undefined,
-        submittedFollowerCount: 500,
-        hasPlatformMediaKit: true,
-        storedFollowerCount: 9000,
+        verified: ready(11500),
+        submittedFollowerCount: undefined,
+        connectedFollowerCount: 0,
+        storedFollowerCount: 2224,
       }),
-    ).toEqual({ followerCount: 9000, source: 'connected' });
+    ).toEqual({ followerCount: 11500, source: 'scrape' });
   });
 
-  it('keeps a typed count for an unconnected platform, then the stored one', () => {
+  it('keeps a typed count, then the saved one', () => {
     expect(
       resolveShortlistFollowerCount({
         isThreads: false,
         verified: undefined,
         submittedFollowerCount: '12,000',
-        hasPlatformMediaKit: false,
+        connectedFollowerCount: null,
         storedFollowerCount: 2224,
       }),
     ).toEqual({ followerCount: 12000, source: 'submitted' });
 
-    expect(
-      resolveShortlistFollowerCount({
-        isThreads: false,
-        verified: undefined,
-        submittedFollowerCount: undefined,
-        hasPlatformMediaKit: false,
-        storedFollowerCount: 2224,
-      }),
-    ).toEqual({ followerCount: 2224, source: 'stored' });
+    const stored = resolveShortlistFollowerCount({
+      isThreads: false,
+      verified: undefined,
+      submittedFollowerCount: undefined,
+      connectedFollowerCount: null,
+      storedFollowerCount: 2224,
+    });
+    expect(stored).toEqual({ followerCount: 2224, source: 'stored' });
+    expect(persisted(stored)).toBe(false);
   });
 
   it('rejects shorthand counts instead of reading 1.2K as 12', () => {
@@ -100,7 +106,7 @@ describe('resolveShortlistFollowerCount', () => {
         isThreads: false,
         verified: undefined,
         submittedFollowerCount: '1.2K',
-        hasPlatformMediaKit: false,
+        connectedFollowerCount: null,
         storedFollowerCount: 0,
       }),
     ).toEqual({ followerCount: 0, source: 'none' });
@@ -112,7 +118,7 @@ describe('resolveShortlistFollowerCount', () => {
         isThreads: true,
         verified: { followerCount: 800, extraction: null },
         submittedFollowerCount: 500,
-        hasPlatformMediaKit: false,
+        connectedFollowerCount: 9000,
         storedFollowerCount: 2224,
       }),
     ).toEqual({ followerCount: 800, source: 'scrape' });
@@ -121,10 +127,10 @@ describe('resolveShortlistFollowerCount', () => {
       isThreads: true,
       verified: undefined,
       submittedFollowerCount: 500,
-      hasPlatformMediaKit: false,
+      connectedFollowerCount: null,
       storedFollowerCount: 2224,
     });
     expect(typed).toEqual({ followerCount: 500, source: 'submitted' });
-    expect(shouldPersistShortlistFollowerCount(typed, { isThreads: true, hasPlatformMediaKit: false })).toBe(false);
+    expect(shouldPersistShortlistFollowerCount(typed, { isThreads: true })).toBe(false);
   });
 });
