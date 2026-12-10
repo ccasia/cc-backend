@@ -3,8 +3,7 @@ import {
   ReviewLinkError,
   getReviewLink,
   getOrCreateReviewLink,
-  revokeReviewLink,
-  toReviewLinkResponse,
+  revokeCreatorReviewLinks,
   updateReviewLinkSettings,
   ReviewLinkSettings,
 } from './submission-review.link.service';
@@ -20,8 +19,7 @@ const handleError = (res: Response, error: unknown, action: string) => {
 // GET /submissions/v4/submission/:submissionId/review-link — current link, without creating one
 export const getSubmissionReviewLink = async (req: Request, res: Response) => {
   try {
-    const link = await getReviewLink(req.params.submissionId);
-    return res.status(200).json({ link: toReviewLinkResponse(link) });
+    return res.status(200).json(await getReviewLink(req.params.submissionId));
   } catch (error) {
     return handleError(res, error, 'fetch');
   }
@@ -33,24 +31,24 @@ export const createSubmissionReviewLink = async (req: Request, res: Response) =>
   if (!adminId) return res.status(401).json({ message: 'Unauthorized' });
 
   try {
-    const link = await getOrCreateReviewLink(req.params.submissionId, adminId);
-    return res.status(200).json({ link: toReviewLinkResponse(link) });
+    return res.status(200).json(await getOrCreateReviewLink(req.params.submissionId, adminId));
   } catch (error) {
     return handleError(res, error, 'create');
   }
 };
 
-// DELETE /submissions/v4/submission/:submissionId/review-link — revoke; the next copy rotates the token
+// DELETE /submissions/v4/submission/:submissionId/review-link — turns off all of the submission's
+// creator's links in the campaign; copying one again rotates its token
 export const revokeSubmissionReviewLink = async (req: Request, res: Response) => {
   try {
-    const link = await revokeReviewLink(req.params.submissionId);
-    return res.status(200).json({ link: toReviewLinkResponse(link) });
+    return res.status(200).json(await revokeCreatorReviewLinks(req.params.submissionId));
   } catch (error) {
     return handleError(res, error, 'revoke');
   }
 };
 
 // PATCH /submissions/v4/submission/:submissionId/review-link — { allowComments?, allowApprovals?, passphrase? }
+// for the submission's creator in the campaign: applies to all of their links
 export const updateSubmissionReviewLinkSettings = async (req: Request, res: Response) => {
   const { allowComments, allowApprovals, passphrase } = req.body ?? {};
   const settings: ReviewLinkSettings = {};
@@ -69,8 +67,7 @@ export const updateSubmissionReviewLinkSettings = async (req: Request, res: Resp
   }
 
   try {
-    const link = await updateReviewLinkSettings(req.params.submissionId, settings);
-    return res.status(200).json({ link: toReviewLinkResponse(link) });
+    return res.status(200).json(await updateReviewLinkSettings(req.params.submissionId, settings));
   } catch (error) {
     return handleError(res, error, 'update');
   }

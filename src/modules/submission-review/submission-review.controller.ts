@@ -44,7 +44,7 @@ const sendError = (res: Response, error: unknown, action: string) => {
 const writeSessionCookie = (res: Response) => {
   const link = reviewLinkOf(res);
   const session = reviewSessionOf(res);
-  res.cookie(reviewCookieName(link.id), sessionCookieValue(link, session), reviewCookieOptions());
+  res.cookie(reviewCookieName(link), sessionCookieValue(link, session), reviewCookieOptions());
   // Only a code proves an email for later visits; a signed-in account proves it while signed in
   if (session.verified && !session.verifiedByAccount) {
     res.cookie(VERIFIED_COOKIE_NAME, signVerifiedCookie(session.verified), {
