@@ -10971,13 +10971,19 @@ export const shortlistCreatorV3 = async (req: Request, res: Response) => {
           isThreads,
           verified,
           submittedFollowerCount,
-          hasPlatformMediaKit,
-          storedFollowerCount: isThreads ? 0 : getFollowerForPlatform(user.creator, selectedPlatform),
+          connectedFollowerCount:
+            selectedPlatform === 'tiktok'
+              ? user.creator?.tiktokUser?.follower_count
+              : user.creator?.instagramUser?.followers_count,
+          storedFollowerCount:
+            selectedPlatform === 'tiktok'
+              ? user.creator?.manualTiktokFollowerCount
+              : user.creator?.manualInstagramFollowerCount,
         });
         resolvedFollowerCount = followerDecision.followerCount;
         const isScrapePending = followerDecision.source === 'scrape_pending';
 
-        if (shouldPersistShortlistFollowerCount(followerDecision, { isThreads, hasPlatformMediaKit })) {
+        if (shouldPersistShortlistFollowerCount(followerDecision, { isThreads })) {
           const persistedFollowerCount = followerDecision.followerCount;
           console.log(
             `Updating ${selectedPlatform} manual follower count for creator ${user.id} to ${persistedFollowerCount} (${followerDecision.source})`,
