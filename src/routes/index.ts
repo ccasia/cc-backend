@@ -44,6 +44,7 @@ import { reportsRouter } from './reports';
 import aiRouter from './aiRoute';
 import analyticsV2Route from './analyticsV2Route';
 import discoveryRoute from './discoveryRoute';
+import sourcingRoute from './sourcingRoute';
 
 import approvalRoute from './approvalRoute';
 import campaignBriefRoute from './campaignBriefRoute';
@@ -110,6 +111,7 @@ router.use('/reports', reportsRouter);
 router.use('/ai', aiRouter);
 router.use('/analytics/v2', analyticsV2Route);
 router.use('/discovery', discoveryRoute);
+router.use('/sourcing', sourcingRoute);
 
 router.use('/approval-requests', approvalRoute);
 router.use('/briefs', campaignBriefRoute);
