@@ -24,7 +24,7 @@ const handleError = (res: Response, error: unknown, fallback: string) => {
 
 const actorOf = (res: Response) => res.locals.noteActor as NoteUser;
 
-/** Superadmins, or admins assigned to the campaign. Everyone else (clients, creators) gets 403. */
+/** Superadmins, admins assigned to the campaign, or clients of the campaign's company. Creators get 403. */
 export const requireNotesAccess = async (req: Request, res: Response, next: NextFunction) => {
   const { campaignId } = req.params;
   if (!req.userId) return res.status(401).json({ message: 'Unauthorized' });

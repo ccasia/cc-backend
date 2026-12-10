@@ -21,6 +21,7 @@ import { publishDueReleaseNotes } from '@modules/release-note';
 import { sendArchetypeQuizPushForToday } from '@modules/archetype-quiz';
 import { reconcileStuckLogistics } from '../service/logisticsService';
 import { refreshDueInstagramTokens, refreshDueTiktokTokens } from '@services/socialTokenRefreshService';
+import { runFollowerSyncWithLock } from '@services/followerSyncService';
 import { prisma } from '@/src/prisma/prisma';
 
 dayjs.extend(LocalizedFormat);
@@ -356,6 +357,30 @@ new CronJob(
       tiktok: tiktok.status === 'fulfilled' ? tiktok.value : tiktok.reason?.message,
       timestamp: dayjs().tz('Asia/Kuala_Lumpur').format(),
     });
+  },
+  null, // onComplete
+  true, // start
+  'Asia/Kuala_Lumpur',
+);
+
+// Follower counts otherwise refresh only when a media kit is opened, so refresh them (and the
+// creator's live tier) daily. Runs after the 03:30 token refresh so tokens are fresh.
+new CronJob(
+  '0 4 * * *', // 04:00 AM daily
+  async function () {
+    try {
+      const run = await runFollowerSyncWithLock('cron');
+      if (!run) {
+        console.log('[Cronjob] Follower sync skipped: a run is already in progress');
+        return;
+      }
+      console.log('[Cronjob] Follower sync completed:', {
+        ...run,
+        timestamp: dayjs().tz('Asia/Kuala_Lumpur').format(),
+      });
+    } catch (error) {
+      console.error('[Cronjob] Follower sync failed:', (error as Error)?.message);
+    }
   },
   null, // onComplete
   true, // start

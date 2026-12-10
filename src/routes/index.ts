@@ -10,6 +10,8 @@ import campaignAgreementRoute from '../modules/campaign/agreement/agreement.rout
 import reimbursementRoute from '../modules/reimbursement/reimbursement.route';
 import clientHomeRoute from '../modules/client-home/client-home.route';
 import creatorNoteRoute from '../modules/creator-note/creator-note.route';
+import campaignSheetRoute from '../modules/campaign-sheet/campaign-sheet.route';
+import sheetApprovalPublicRoute from '../modules/sheet-approval/sheet-approval.route';
 import campaignOverviewRoute from '../modules/campaign/overview/overview.route';
 import campaignFeaturedVideoRoute from '../modules/campaign/featured-video/featured-video.route';
 import campaignPostInsightsRoute from '../modules/campaign/post-insights/post-insights.route';
@@ -72,6 +74,8 @@ router.use('/event', eventRoute);
 // Mounted before the generic /campaign router so its paths are matched first.
 router.use('/campaign/agreement', campaignAgreementRoute);
 router.use('/campaign/:campaignId/creator-notes', creatorNoteRoute);
+router.use('/campaign/:campaignId/sheet', campaignSheetRoute);
+router.use('/public/sheet-approval', sheetApprovalPublicRoute);
 router.use('/campaign/:campaignId/overview', campaignOverviewRoute);
 router.use('/campaign/:campaignId/featured-videos', campaignFeaturedVideoRoute);
 router.use('/campaign/:campaignId/post-insights', campaignPostInsightsRoute);
