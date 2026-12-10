@@ -444,7 +444,11 @@ export const mobileCreatorVerificationEmail = (email: string, code: string) => {
 
 // Review links: proves the reviewer owns the email they gave before they can comment or decide.
 // Deliberately names no campaign: anyone can type any address into a link.
-export const reviewLinkVerificationEmail = (email: string, code: string) => {
+export const reviewLinkVerificationEmail = (
+  email: string,
+  code: string,
+  intro = 'Enter this code to confirm your email and leave feedback on the content you were sent',
+) => {
   return transport.sendMail({
     from: user,
     to: email,
@@ -466,7 +470,7 @@ export const reviewLinkVerificationEmail = (email: string, code: string) => {
               <td style="padding:32px 28px 28px; text-align:center;">
                 <p style="margin:0 0 28px; font-size:15px; font-weight:700; letter-spacing:0.5px; color:#111111;">Cult Creative</p>
 
-                <p style="margin:0 0 18px; font-size:14px; color:#666666;">Enter this code to confirm your email and leave feedback on the content you were sent</p>
+                <p style="margin:0 0 18px; font-size:14px; color:#666666;">${intro}</p>
 
                 <div style="margin:0 0 18px; padding:18px 0; background-color:#f6f6f6; border-radius:10px;">
                   <span style="font-size:34px; font-weight:700; letter-spacing:10px; color:#111111; font-family:'Courier New', Courier, monospace; padding-left:10px;">${code}</span>

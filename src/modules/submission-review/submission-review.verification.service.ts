@@ -67,7 +67,7 @@ const sameHash = (a: string, b: string) =>
  * Emails a fresh code (replacing any pending one). Limited to one send a minute and
  * MAX_SENDS_PER_HOUR an hour per email, so the form can't be used to flood an inbox.
  */
-export const sendReviewCode = async (rawName: unknown, rawEmail: unknown) => {
+export const sendReviewCode = async (rawName: unknown, rawEmail: unknown, emailIntro?: string) => {
   const { name, email } = parseIdentity(rawName, rawEmail);
   const k = keys(email);
 
@@ -99,7 +99,7 @@ export const sendReviewCode = async (rawName: unknown, rawEmail: unknown) => {
     .exec();
 
   try {
-    await reviewLinkVerificationEmail(email, code);
+    await reviewLinkVerificationEmail(email, code, emailIntro);
   } catch (error) {
     console.error('[reviewLink] failed to send verification code', error);
     // Nothing was delivered: let them try again straight away

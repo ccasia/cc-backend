@@ -10,6 +10,7 @@ import { withScrapedEvidence } from '@services/guestProfileExtraction/selectedPo
 import { getSheet } from '../campaign-sheet/campaign-sheet.service';
 import { getClientFields } from '../campaign-field';
 import { createLinkNote, getLinkThread, getSummary } from '../creator-note/creator-note.service';
+import type { VerifiedIdentity } from '../submission-review/submission-review.verification.service';
 
 export class SheetApprovalError extends Error {
   constructor(
@@ -148,7 +149,7 @@ export const revokeLink = async (campaignId: string, linkId: string) => {
 // ---------------------------------------------------------------------------
 // Public (no login): token is the only key
 
-const findUsableLink = async (token: string) => {
+export const findUsableLink = async (token: string) => {
   if (typeof token !== 'string' || token.length < 20) throw new SheetApprovalError(404, 'Link not found');
   const link = await prisma.sheetApprovalLink.findUnique({
     where: { tokenHash: hashToken(token) },
@@ -355,6 +356,19 @@ export const getPublicSheet = async (token: string) => {
 
 const NOTE_MAX = 5000;
 
+/**
+ * Who acts through the link: the name + email proven with an emailed code (the signed cookie read
+ * by the controller), never what the request body says.
+ */
+const approverOf = (approver: VerifiedIdentity) => {
+  const approverName = approver.name.trim().slice(0, NAME_MAX);
+  const approverEmail = approver.email.trim().toLowerCase();
+  if (!approverName || !EMAIL_PATTERN.test(approverEmail)) {
+    throw new SheetApprovalError(401, 'Please confirm your email first');
+  }
+  return { approverName, approverEmail };
+};
+
 const findCreatorUserId = async (campaignId: string, creatorId: string) => {
   const [pitch, shortlisted] = await Promise.all([
     prisma.pitch.findFirst({
@@ -374,14 +388,15 @@ export const getLinkComments = async (token: string, creatorId: string) => {
   return getLinkThread(link.campaignId, creatorId);
 };
 
-export const addLinkComment = async (token: string, creatorId: string, body: Record<string, unknown>) => {
+export const addLinkComment = async (
+  token: string,
+  creatorId: string,
+  body: Record<string, unknown>,
+  approver: VerifiedIdentity,
+) => {
   const link = await findUsableLink(token);
   await findCreatorUserId(link.campaignId, creatorId);
-
-  const approverName = typeof body.approverName === 'string' ? body.approverName.trim().slice(0, NAME_MAX) : '';
-  const approverEmail = typeof body.approverEmail === 'string' ? body.approverEmail.trim().toLowerCase() : '';
-  if (!approverName) throw new SheetApprovalError(400, 'Approver name is required');
-  if (!EMAIL_PATTERN.test(approverEmail)) throw new SheetApprovalError(400, 'A valid approver email is required');
+  const { approverName, approverEmail } = approverOf(approver);
 
   const text = typeof body.text === 'string' ? body.text.trim() : '';
   if (!text) throw new SheetApprovalError(400, 'Write a comment first');
@@ -390,16 +405,18 @@ export const addLinkComment = async (token: string, creatorId: string, body: Rec
   return createLinkNote(link.campaignId, creatorId, { name: approverName, email: approverEmail }, text);
 };
 
-export const decide = async (token: string, pitchId: string, body: Record<string, unknown>) => {
+export const decide = async (
+  token: string,
+  pitchId: string,
+  body: Record<string, unknown>,
+  approver: VerifiedIdentity,
+) => {
   const link = await findUsableLink(token);
 
   const action = body.action as Action;
   if (!ACTIONS[action]) throw new SheetApprovalError(400, "action must be 'approve', 'reject', or 'maybe'");
 
-  const approverName = typeof body.approverName === 'string' ? body.approverName.trim().slice(0, NAME_MAX) : '';
-  const approverEmail = typeof body.approverEmail === 'string' ? body.approverEmail.trim().toLowerCase() : '';
-  if (!approverName) throw new SheetApprovalError(400, 'Approver name is required');
-  if (!EMAIL_PATTERN.test(approverEmail)) throw new SheetApprovalError(400, 'A valid approver email is required');
+  const { approverName, approverEmail } = approverOf(approver);
 
   const rawComment = typeof body.comment === 'string' ? body.comment.trim() : '';
   const comment = rawComment ? rawComment.slice(0, COMMENT_MAX) : null;
