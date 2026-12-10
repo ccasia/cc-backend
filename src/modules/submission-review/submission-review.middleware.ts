@@ -35,7 +35,7 @@ export const loadReviewLink = async (req: Request, res: Response, next: NextFunc
     const viewer = await resolveReviewViewer(link, req.session?.userid, verified);
     // Signed in without access: the account they're signed in to is who they review as
     const identity = viewer.account ?? verified;
-    const session = await readReviewSession(link, req.cookies?.[reviewCookieName(link.id)], identity);
+    const session = await readReviewSession(link, req.cookies?.[reviewCookieName(link)], identity);
     session.verifiedByAccount = Boolean(viewer.account);
     if (viewer.account && session.reviewer) {
       session.reviewer = await syncReviewerProfile(session.reviewer, viewer.account);

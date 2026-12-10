@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import jwt, { Secret } from 'jsonwebtoken';
-import { SubmissionReviewLink, SubmissionReviewer, User } from '@prisma/client';
+import { SubmissionReviewLink, SubmissionReviewSettings, SubmissionReviewer, User } from '@prisma/client';
 import { prisma } from '@/src/prisma/prisma';
 import { passphraseMatches } from './submission-review.passphrase';
 import { v4OverviewSubmissionSelect } from '@services/submissionV4Service';
@@ -25,8 +25,10 @@ import { VerifiedIdentity } from './submission-review.verification.service';
 /**
  * Public (login-free) side of submission review links. Anyone with the URL can view; acting
  * needs a name + an email verified with a one-time code (submission-review.verification.service),
- * remembered in a signed httpOnly cookie that covers every link in that browser. Each link
- * also has its own cookie for the passphrase. See SubmissionReviewLink / SubmissionReviewer.
+ * remembered in a signed httpOnly cookie that covers every link in that browser. A link's
+ * switches and passphrase are its creator's in that campaign (SubmissionReviewSettings, shared by
+ * all their links), and unlocking is remembered per those settings, so one passphrase entry opens
+ * all of a creator's links. See SubmissionReviewLink / SubmissionReviewer.
  */
 
 export const REVIEW_COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days, renewed on each visit
@@ -95,6 +97,7 @@ const STAGE_POLICIES: Record<ReviewStage, StagePolicy> = {
 };
 
 export type ResolvedReviewLink = SubmissionReviewLink & {
+  settings: SubmissionReviewSettings;
   submission: { id: string; campaignId: string; status: ReviewedSubmission['status']; userId: string };
   stage: ReviewStage;
 };
@@ -106,7 +109,8 @@ const policyOf = (link: ResolvedReviewLink) => STAGE_POLICIES[link.stage];
  * reviewerId; it's ignored, so those reviewers verify on their next action.)
  */
 interface ReviewCookiePayload {
-  linkId: string;
+  /** The creator settings this unlock is for (their passphrase covers all their links) */
+  settingsId: string;
   /** Fingerprint of the stored passphrase the browser unlocked with; stale once it changes. */
   unlocked?: string;
 }
@@ -127,7 +131,8 @@ const cookieSecret = () => {
   return secret as Secret;
 };
 
-export const reviewCookieName = (linkId: string) => `srl_${linkId}`;
+/** Per creator settings, not per link: unlocking one of a creator's links unlocks them all. */
+export const reviewCookieName = (link: ResolvedReviewLink) => `srl_${link.settingsId}`;
 
 export const reviewCookieOptions = () => ({
   httpOnly: true,
@@ -144,11 +149,11 @@ const passphraseFingerprint = (passphraseEncrypted: string) =>
 export const signReviewCookie = (payload: ReviewCookiePayload) =>
   jwt.sign(payload, cookieSecret(), { expiresIn: Math.floor(REVIEW_COOKIE_MAX_AGE_MS / 1000) });
 
-const readReviewCookie = (raw: string | undefined, linkId: string): ReviewCookiePayload | null => {
+const readReviewCookie = (raw: string | undefined, settingsId: string): ReviewCookiePayload | null => {
   if (!raw) return null;
   try {
     const payload = jwt.verify(raw, cookieSecret()) as ReviewCookiePayload;
-    return payload.linkId === linkId ? payload : null;
+    return payload.settingsId === settingsId ? payload : null;
   } catch {
     return null;
   }
@@ -159,6 +164,7 @@ export const resolveReviewLink = async (token: string): Promise<ResolvedReviewLi
   const found = await prisma.submissionReviewLink.findUnique({
     where: { token },
     include: {
+      settings: true,
       submission: {
         select: {
           id: true,
@@ -187,11 +193,11 @@ export const readReviewSession = async (
   rawCookie: string | undefined,
   verified: VerifiedIdentity | null,
 ): Promise<ReviewSession> => {
-  const payload = readReviewCookie(rawCookie, link.id);
+  const payload = readReviewCookie(rawCookie, link.settingsId);
 
   const unlocked =
-    link.passphraseEncrypted === null ||
-    (payload?.unlocked !== undefined && payload.unlocked === passphraseFingerprint(link.passphraseEncrypted));
+    link.settings.passphraseEncrypted === null ||
+    (payload?.unlocked !== undefined && payload.unlocked === passphraseFingerprint(link.settings.passphraseEncrypted));
 
   const reviewer = verified
     ? await prisma.submissionReviewer.findUnique({
@@ -206,16 +212,17 @@ export const readReviewSession = async (
 /** Cookie value carrying the session forward (re-signed so the 7 days roll). */
 export const sessionCookieValue = (link: ResolvedReviewLink, session: ReviewSession) =>
   signReviewCookie({
-    linkId: link.id,
-    ...(link.passphraseEncrypted && session.unlocked
-      ? { unlocked: passphraseFingerprint(link.passphraseEncrypted) }
+    settingsId: link.settingsId,
+    ...(link.settings.passphraseEncrypted && session.unlocked
+      ? { unlocked: passphraseFingerprint(link.settings.passphraseEncrypted) }
       : {}),
   });
 
 export const unlockReviewLink = async (link: ResolvedReviewLink, passphrase: unknown) => {
-  if (!link.passphraseEncrypted) return true;
+  const stored = link.settings.passphraseEncrypted;
+  if (!stored) return true;
   if (typeof passphrase !== 'string' || !passphrase.trim()) return false;
-  return passphraseMatches(link.passphraseEncrypted, passphrase.trim());
+  return passphraseMatches(stored, passphrase.trim());
 };
 
 /** Who a reviewer appears as on comments. photo undefined leaves the reviewer's as it is. */
@@ -333,8 +340,8 @@ export const ensureReviewer = async (link: ResolvedReviewLink, session: ReviewSe
 export const reviewPermissions = (link: ResolvedReviewLink) => {
   const policy = policyOf(link);
   return {
-    canComment: link.allowComments && policy.commentStatuses.includes(link.submission.status),
-    canDecide: link.allowApprovals && policy.decisionStatuses.includes(link.submission.status),
+    canComment: link.settings.allowComments && policy.commentStatuses.includes(link.submission.status),
+    canDecide: link.settings.allowApprovals && policy.decisionStatuses.includes(link.submission.status),
   };
 };
 
@@ -360,10 +367,10 @@ const assertLinkMayAct = (link: ResolvedReviewLink, submission: ReviewedSubmissi
   if (!statuses.includes(submission.status)) {
     throw new ClientReviewError(403, { message: 'This submission is not open for review right now' });
   }
-  if (kind === 'comment' && !link.allowComments) {
+  if (kind === 'comment' && !link.settings.allowComments) {
     throw new ClientReviewError(403, { message: 'Comments are turned off for this review link' });
   }
-  if (kind === 'decision' && !link.allowApprovals) {
+  if (kind === 'decision' && !link.settings.allowApprovals) {
     throw new ClientReviewError(403, { message: 'Approvals are turned off for this review link' });
   }
 };
@@ -618,7 +625,7 @@ export const getPublicReview = async (
       companyName: campaign?.company?.name ?? null,
       logo: campaign?.company?.logo ?? null,
     },
-    link: { allowComments: link.allowComments, allowApprovals: link.allowApprovals },
+    link: { allowComments: link.settings.allowComments, allowApprovals: link.settings.allowApprovals },
     permissions: viewer.member?.kind === 'client' ? memberPermissions(link) : reviewPermissions(link),
     // Who comments are by: the signed-in client, else the guest who gave their name
     reviewer:
@@ -775,7 +782,7 @@ const parseCookieHeader = (header: string | undefined): Record<string, string> =
 export const authorizeReviewSocket = async (reviewToken: string, cookieHeader: string | undefined) => {
   const link = await resolveReviewLink(reviewToken);
   // Only the passphrase matters here, not who the browser is
-  const session = await readReviewSession(link, parseCookieHeader(cookieHeader)[reviewCookieName(link.id)], null);
+  const session = await readReviewSession(link, parseCookieHeader(cookieHeader)[reviewCookieName(link)], null);
   if (!session.unlocked) throw new ClientReviewError(401, { message: 'This review link needs a passphrase' });
   return link.submissionId;
 };
