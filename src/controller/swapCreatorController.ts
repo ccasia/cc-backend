@@ -601,10 +601,15 @@ export const swapGuestWithPlatformCreator = async (req: Request, res: Response) 
       await copyGuestMetrics(tx, users);
       const transferData = await swapGuestInCampaign(tx, users, campaignId);
       const guestDeleted = await deleteGuestIfOrphaned(tx, guestUserId, platformUserId);
+      const platformPitch = await tx.pitch.findFirst({
+        where: { userId: platformUserId, campaignId },
+        select: { id: true },
+      });
 
       return {
         guestUserId,
         platformUserId,
+        platformPitchId: platformPitch?.id ?? null,
         transferredData: transferData,
         guestDeleted,
       };

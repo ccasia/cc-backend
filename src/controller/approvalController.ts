@@ -6,6 +6,7 @@ import { sendCreatorApprovalListEmail, type ApprovalListEmailCreatorRow } from '
 import { getIo } from '../config/socket';
 import { awardXp, onShortlisted, progressAchievement } from '@/src/modules/gamification';
 import { prisma } from '@/src/prisma/prisma';
+import { inferCreatorPlatform } from '@services/creditTierService';
 
 interface ShortlistedEvent {
   userId: string;
@@ -122,6 +123,9 @@ export async function ensureApprovedCreatorCampaignSetup(
     },
   });
 
+  const selectedPlatform =
+    existingShortlist?.selectedPlatform ?? pitch.selectedPlatform ?? (await inferCreatorPlatform(pitch.userId, tx));
+
   if (existingShortlist) {
     await tx.shortListedCreator.update({
       where: {
@@ -132,6 +136,7 @@ export async function ensureApprovedCreatorCampaignSetup(
       },
       data: {
         isAgreementReady: false,
+        ...(selectedPlatform && { selectedPlatform }),
       },
     });
   } else {
@@ -141,6 +146,7 @@ export async function ensureApprovedCreatorCampaignSetup(
         campaignId: pitch.campaignId,
         isAgreementReady: false,
         currency: 'MYR',
+        ...(selectedPlatform && { selectedPlatform }),
       },
     });
   }

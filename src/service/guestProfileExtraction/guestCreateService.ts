@@ -527,8 +527,11 @@ export async function claimReceiptNonce(
 
 /* ----------------------------------------------------------- idempotency */
 
-/** Stable hash of what was asked for, so a replay can be told from a change. */
-export function hashCreateRequest(campaignId: string, guests: readonly SubmittedGuest[]): string {
+export function hashCreateRequest(
+  campaignId: string,
+  guests: readonly SubmittedGuest[],
+  action?: 'approve' | 'send_to_client',
+): string {
   const identityOf = (link: string | null | undefined): string => {
     const result = normalizeProfileUrl(link ?? '');
     return result.ok ? result.profile.canonicalKey : (link ?? '').trim();
@@ -549,7 +552,7 @@ export function hashCreateRequest(campaignId: string, guests: readonly Submitted
 
   return crypto
     .createHash('sha256')
-    .update(JSON.stringify({ campaignId, guests: normalized }))
+    .update(JSON.stringify({ campaignId, guests: normalized, ...(action ? { action } : {}) }))
     .digest('hex');
 }
 
