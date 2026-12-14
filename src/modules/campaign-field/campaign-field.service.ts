@@ -5,6 +5,7 @@ import { normalizePitchStatusForV4 } from '@controllers/pitchController';
 import { allNotesRooms } from '../creator-note/creator-note.service';
 import {
   CLIENT_BLOCKED_REFS,
+  DEFAULT_CLIENT_HIDDEN,
   CLIENT_VISIBLE_STATUSES,
   COLUMN_REF,
   FIELD_REF_PREFIX,
@@ -79,6 +80,8 @@ const assertNameFree = async (campaignId: string, name: string, exceptId?: strin
 const findView = (campaignId: string, table: TableKey) =>
   prisma.campaignTableView.findUnique({ where: { campaignId_tableKey: { campaignId, tableKey: table } } });
 
+const clientHiddenOf = (view: { clientHidden: string[] } | null) => view?.clientHidden ?? DEFAULT_CLIENT_HIDDEN;
+
 /** Every live custom column, every stored value, and which columns are hidden from the client. */
 export async function getCampaignFields(campaignId: string, table: TableKey): Promise<CampaignFieldsDto> {
   const [fields, view] = await Promise.all([
@@ -99,7 +102,7 @@ export async function getCampaignFields(campaignId: string, table: TableKey): Pr
   return {
     fields: fields.map(toDto),
     values: values.map((v) => ({ ...v, value: v.value as FieldValue })),
-    clientHidden: view?.clientHidden ?? [],
+    clientHidden: clientHiddenOf(view),
   };
 }
 
@@ -129,7 +132,7 @@ const clientVisibleCreatorIds = async (campaignId: string): Promise<string[]> =>
  */
 export async function getClientFields(campaignId: string, table: TableKey = 'masterlist'): Promise<ClientFieldsDto> {
   const view = await findView(campaignId, table);
-  const hidden = new Set([...(view?.clientHidden ?? []), ...CLIENT_BLOCKED_REFS]);
+  const hidden = new Set([...clientHiddenOf(view), ...CLIENT_BLOCKED_REFS]);
   const hiddenBuiltins = [...hidden]
     .filter((ref) => ref.startsWith(BUILTIN_PREFIX))
     .map((ref) => ref.slice(BUILTIN_PREFIX.length));
@@ -187,7 +190,12 @@ export async function createField(
       const ref = fieldRef(created.id);
       await tx.campaignTableView.upsert({
         where: { campaignId_tableKey: { campaignId, tableKey: 'masterlist' } },
-        create: { campaignId, tableKey: 'masterlist', clientHidden: [ref], updatedById: actorId },
+        create: {
+          campaignId,
+          tableKey: 'masterlist',
+          clientHidden: [...DEFAULT_CLIENT_HIDDEN, ref],
+          updatedById: actorId,
+        },
         update: { clientHidden: { push: ref }, updatedById: actorId },
       });
     }
