@@ -3361,7 +3361,7 @@ model CampaignSheetOption {
   @@index([campaignId])
 }
 
-// The option picked for one creator in one sheet column. Deleting the option clears these.
+// One option picked for one creator in one sheet column (a creator can have several). Deleting the option clears these.
 model CampaignSheetValue {
   id          String              @id @default(cuid())
   campaignId  String
@@ -3373,7 +3373,7 @@ model CampaignSheetValue {
   campaign    Campaign            @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   option      CampaignSheetOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
 
-  @@unique([campaignId, userId, column])
+  @@unique([campaignId, userId, column, optionId])
   @@index([campaignId])
 }
 

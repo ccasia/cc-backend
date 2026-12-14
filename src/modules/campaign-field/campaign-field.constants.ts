@@ -37,6 +37,8 @@ export const fieldRef = (fieldId: string) => `${FIELD_REF_PREFIX}${fieldId}`;
 /** Sheet columns a client never sees, whatever admins pick (mirrored in the frontend's config). */
 export const CLIENT_BLOCKED_REFS = ['builtin:receipt'];
 
+export const DEFAULT_CLIENT_HIDDEN = ['builtin:email'];
+
 /** Pitch statuses a client sees in their master list (as GET /pitch/v3 filters them). */
 export const CLIENT_VISIBLE_STATUSES = [
   'SENT_TO_CLIENT',

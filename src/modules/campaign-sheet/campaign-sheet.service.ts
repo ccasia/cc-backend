@@ -235,33 +235,44 @@ export const deleteOption = async (campaignId: string, optionId: string) => {
   await prisma.campaignSheetOption.delete({ where: { id: optionId } });
 };
 
-/** Sets (or clears, with a null optionId) one creator's value in one column. */
+/** Replaces one creator's options in one column: `optionIds` (an empty list clears it). */
 export const setValue = async (campaignId: string, body: Record<string, unknown>, updatedById: string) => {
   const column = parseColumn(body.column);
   const userId = typeof body.userId === 'string' ? body.userId : '';
   if (!userId) throw new SheetError(400, 'Creator is required');
 
-  const where = { campaignId_userId_column: { campaignId, userId, column } };
+  let raw: unknown[];
+  if (Array.isArray(body.optionIds)) raw = body.optionIds;
+  else if (body.optionId === null || body.optionId === undefined) raw = [];
+  else raw = [body.optionId];
+  if (raw.some((id) => typeof id !== 'string' || !id))
+    throw new SheetError(400, 'optionIds must be a list of option ids');
+  const optionIds = [...new Set(raw as string[])];
 
-  if (body.optionId === null) {
-    await prisma.campaignSheetValue.deleteMany({ where: { campaignId, userId, column } });
-    return null;
+  if (optionIds.length) {
+    const options = await prisma.campaignSheetOption.findMany({
+      where: { campaignId, id: { in: optionIds } },
+      select: { id: true, column: true },
+    });
+    if (options.length !== optionIds.length) throw new SheetError(404, 'Option not found');
+    if (options.some((o) => o.column !== column)) throw new SheetError(400, 'Option belongs to another column');
+
+    const [pitch, shortlisted] = await Promise.all([
+      prisma.pitch.findFirst({ where: { campaignId, userId }, select: { id: true } }),
+      prisma.shortListedCreator.findFirst({ where: { campaignId, userId }, select: { id: true } }),
+    ]);
+    if (!pitch && !shortlisted) throw new SheetError(404, 'Creator is not in this campaign');
   }
 
-  const optionId = typeof body.optionId === 'string' ? body.optionId : '';
-  const option = await findOption(campaignId, optionId);
-  if (option.column !== column) throw new SheetError(400, 'Option belongs to another column');
-
-  const [pitch, shortlisted] = await Promise.all([
-    prisma.pitch.findFirst({ where: { campaignId, userId }, select: { id: true } }),
-    prisma.shortListedCreator.findFirst({ where: { campaignId, userId }, select: { id: true } }),
+  await prisma.$transaction([
+    prisma.campaignSheetValue.deleteMany({
+      where: { campaignId, userId, column, optionId: { notIn: optionIds } },
+    }),
+    prisma.campaignSheetValue.createMany({
+      data: optionIds.map((optionId) => ({ campaignId, userId, column, optionId, updatedById })),
+      skipDuplicates: true,
+    }),
   ]);
-  if (!pitch && !shortlisted) throw new SheetError(404, 'Creator is not in this campaign');
 
-  return prisma.campaignSheetValue.upsert({
-    where,
-    create: { campaignId, userId, column, optionId, updatedById },
-    update: { optionId, updatedById },
-    select: { userId: true, column: true, optionId: true },
-  });
+  return { userId, column, optionIds };
 };
