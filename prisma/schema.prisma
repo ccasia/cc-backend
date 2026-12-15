@@ -354,6 +354,7 @@ model Creator {
   creditTier                    CreditTier?               @relation("UserCurrentTier", fields: [creditTierId], references: [id])
   user                          User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
   discoveryProfiles             CreatorDiscoveryProfile[]
+  followerReadings              CreatorFollowerReading[]
   instagramUser                 InstagramUser?
   interests                     Interest[]
   invoices                      Invoice[]
@@ -2918,6 +2919,37 @@ enum SocialPlatform {
   instagram
   tiktok
   threads
+}
+
+/// Who or what produced a saved follower count. Connected accounts are not listed: they live on
+/// InstagramUser/TiktokUser.
+enum FollowerReadingSource {
+  SCRAPE
+  ADMIN_TYPED
+  SUPERADMIN_OVERRIDE
+  CREATOR_TYPED
+  GUEST_COPY
+  BACKFILL
+}
+
+/// History of every saved follower count on a Creator. The manual*FollowerCount columns hold the
+/// latest value; this says where each one came from and when. Written only through
+/// followerReadingWrite in src/utils/followerReadingWriter.ts.
+model CreatorFollowerReading {
+  id            String                @id @default(cuid())
+  creatorId     String
+  /// Null when the platform is unknown (a creator's own pitch writes the general count only).
+  platform      SocialPlatform?
+  /// Null when an admin cleared the count.
+  followerCount Int?
+  source        FollowerReadingSource
+  /// The user who typed it, for typed sources.
+  actorId       String?
+  campaignId    String?
+  createdAt     DateTime              @default(now())
+  creator       Creator               @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+
+  @@index([creatorId, platform, createdAt])
 }
 
 enum OutreachStatus {

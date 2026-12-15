@@ -4,6 +4,8 @@ import { logAdminChange } from '@services/campaignServices';
 import { moveBookmarks, moveDiscoveryProfiles } from '@services/creatorDiscoveryProfileService';
 import { prisma } from '@/src/prisma/prisma';
 import { syncCampaignCreditCounters } from '@modules/campaign/agreement/agreement.service';
+import { followerReadingWrite, guestCopyReadings } from '@utils/followerReadingWriter';
+import { updateCreatorTier } from '@services/creditTierService';
 
 type SwapUser = Prisma.UserGetPayload<{ include: { creator: true } }>;
 interface SwapUsers {
@@ -74,11 +76,12 @@ async function copyGuestMetrics(tx: Prisma.TransactionClient, { guestUser, platf
   for (const field of CREATOR_METRIC_FIELDS) {
     if (isEmptyMetric(platform[field]) && !isEmptyMetric(guest[field])) data[field] = guest[field];
   }
-  if (!platform.creditTierId && guest.creditTierId) data.creditTierId = guest.creditTierId;
   if (!platform.profileLink && guest.profileLink) data.profileLink = guest.profileLink;
   if (Object.keys(data).length === 0) return;
 
-  await tx.creator.update({ where: { id: platform.id }, data });
+  await tx.creator.update({ where: { id: platform.id }, data: { ...data, ...guestCopyReadings(data) } });
+  // The tier follows the copied counts rather than being copied itself.
+  await updateCreatorTier(platformUser.id, tx);
   console.log(`[SWAP] Copied guest metrics to platform creator: ${Object.keys(data).join(', ')}`);
 }
 
@@ -173,11 +176,14 @@ async function swapGuestInCampaign(
     if (followerCountToCopy != null && followerCountToCopy > 0) {
       await tx.creator.update({
         where: { id: platformUser.creator.id },
-        data:
-          guestPlatform === 'tiktok'
-            ? { manualTiktokFollowerCount: followerCountToCopy }
-            : { manualInstagramFollowerCount: followerCountToCopy },
+        data: followerReadingWrite({
+          platform: guestPlatform === 'tiktok' ? 'tiktok' : 'instagram',
+          followerCount: followerCountToCopy,
+          source: 'GUEST_COPY',
+          campaignId,
+        }),
       });
+      await updateCreatorTier(platformUser.id, tx);
       console.log(
         `[SWAP] Transferred sourced ${guestPlatform ?? 'instagram'} follower count (${followerCountToCopy}) to platform creator`,
       );

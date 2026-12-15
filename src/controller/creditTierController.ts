@@ -1,15 +1,9 @@
 import { Request, Response } from 'express';
 import { prisma } from '@/src/prisma/prisma';
+import { resolveFollowerReading } from '@utils/followerReading';
 
-const getPlatformFollowers = (creator: any, platform: 'instagram' | 'tiktok'): number => {
-  if (platform === 'instagram') {
-    if (creator?.instagramUser) return creator?.instagramUser?.followers_count || 0;
-    return creator?.manualInstagramFollowerCount || 0;
-  }
-
-  if (creator?.tiktokUser) return creator?.tiktokUser?.follower_count || 0;
-  return creator?.manualTiktokFollowerCount || 0;
-};
+const getPlatformFollowers = (creator: any, platform: 'instagram' | 'tiktok'): number =>
+  resolveFollowerReading({ platform, creator }).followerCount;
 
 // Get all credit tiers
 // Active tier ranges for any signed-in user. Master list rows (admin and client) use them to show a

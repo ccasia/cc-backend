@@ -2,6 +2,9 @@ import { createDiscoveryMetricAudit } from '@services/creatorDiscoveryProfileSer
 import { ReceiptAlreadyUsedError, claimReceiptNonce, usernameFromCanonicalKey } from './guestCreateService';
 import { classifyMetricProvenance } from './metricProvenance';
 import { ensureScrapedProfileLink } from './scrapedProfileLink';
+import { followerReadingWrite } from '@utils/followerReadingWriter';
+import { Prisma } from '@prisma/client';
+import { updateCreatorTier } from '@services/creditTierService';
 
 /**
  * Copy an extraction result onto pitches that were created while the scrape
@@ -27,7 +30,7 @@ export interface PendingPitchApplyStore {
     update(args: { where: any; data: any }): Promise<any>;
   };
   creator: {
-    findUnique(args: { where: any; select?: any }): Promise<any | null>;
+    findUnique(args: { where: any; select?: any; include?: any }): Promise<any | null>;
     update(args: { where: any; data: any }): Promise<any>;
   };
   creditTier: {
@@ -59,27 +62,21 @@ export async function assignCreditTier(
     if (!creator?.isGuest) return;
   }
 
-  const tier = await tx.creditTier.findFirst({
-    where: {
-      isActive: true,
-      minFollowers: { lte: followerCount },
-      OR: [{ maxFollowers: { gte: followerCount } }, { maxFollowers: null }],
-    },
-    orderBy: [{ minFollowers: 'desc' }],
-  });
-
   await tx.creator.update({
     where: { userId },
     data: {
-      manualFollowerCount: followerCount,
       // Threads has no platform column: its count lives only in
       // manualFollowerCount and the pitch/shortlist snapshots. An unknown
       // platform keeps the old Instagram default.
-      ...(platform === 'tiktok' ? { manualTiktokFollowerCount: followerCount } : {}),
-      ...(platform !== 'tiktok' && platform !== 'threads' ? { manualInstagramFollowerCount: followerCount } : {}),
-      ...(tier && { creditTierId: tier.id, tierUpdatedAt: new Date() }),
+      ...followerReadingWrite({
+        platform: platform === 'tiktok' || platform === 'threads' ? platform : 'instagram',
+        followerCount,
+        source: 'SCRAPE',
+        includeGeneral: true,
+      }),
     },
   });
+  await updateCreatorTier(userId, tx as unknown as Prisma.TransactionClient);
 }
 
 async function applyReadyToPitch(tx: PendingPitchApplyStore, pitch: any, extraction: any): Promise<void> {

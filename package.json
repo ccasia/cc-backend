@@ -28,6 +28,7 @@
     "seed-gamification": "npx tsx prisma/seedGamification.ts",
     "seed-leaderboard": "npx tsx src/scripts/snapshotLeaderboard.ts",
     "backfill-guest-keys": "npx tsx src/scripts/backfillGuestProfileKeys.ts",
+    "repair-follower-counts": "npx tsx src/scripts/repairFollowerCounts.ts",
     "certify-brightdata": "npx tsx src/scripts/certifyBrightData.ts",
     "run-engagement-worker": "npx tsx src/helper/engagementExtractionWorker",
     "backfill-discovery-profiles": "ts-node -r tsconfig-paths/register src/scripts/backfillCreatorDiscoveryProfiles.ts",

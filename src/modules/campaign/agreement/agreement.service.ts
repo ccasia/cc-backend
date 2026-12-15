@@ -6,12 +6,13 @@ import { getIo } from '@configs/socket';
 import { notificationSignature } from '@helper/notification';
 import { saveNotification } from '@controllers/notificationController';
 import { logAdminChange, logChange } from '@services/campaignServices';
-import type { StoredCampaignTier } from '@services/creditTierService';
+import { updateCreatorTier, type StoredCampaignTier } from '@services/creditTierService';
 import {
   buildAgreementFollowerSnapshot,
   resolveAgreementFollowerCount,
   ResolvedAgreementFollowerCount,
 } from '@utils/agreementFollowerUtils';
+import { followerReadingWrite } from '@utils/followerReadingWriter';
 import {
   AgreementActor,
   AgreementError,
@@ -39,8 +40,8 @@ interface ResolveAgreementSnapshotInput {
   actorRole?: string | null;
   requestedPlatform?: string | null;
   requestedFollowerCount?: unknown;
-  shortlist?: { selectedPlatform?: string | null; followerCount?: unknown } | null;
-  pitch?: { selectedPlatform?: string | null; followerCount?: unknown } | null;
+  shortlist?: Parameters<typeof resolveAgreementFollowerCount>[0]['shortlist'];
+  pitch?: Parameters<typeof resolveAgreementFollowerCount>[0]['pitch'];
   creator?: Parameters<typeof resolveAgreementFollowerCount>[0]['creator'];
 }
 
@@ -89,11 +90,15 @@ export const persistActorFollowerCount = async ({
   isGuest,
   platform,
   resolvedFollower,
+  actorId,
+  campaignId,
 }: {
   userId: string;
   isGuest?: boolean | null;
   platform: SocialPlatform;
   resolvedFollower: ResolvedAgreementFollowerCount;
+  actorId?: string | null;
+  campaignId?: string | null;
 }) => {
   if (isGuest || !resolvedFollower.isActorProvided) return;
   // Threads has no per-platform manual column; its count lives on the snapshots only.
@@ -101,11 +106,15 @@ export const persistActorFollowerCount = async ({
 
   await prisma.creator.update({
     where: { userId },
-    data:
-      platform === 'instagram'
-        ? { manualInstagramFollowerCount: resolvedFollower.followerCount }
-        : { manualTiktokFollowerCount: resolvedFollower.followerCount },
+    data: followerReadingWrite({
+      platform,
+      followerCount: resolvedFollower.followerCount,
+      source: resolvedFollower.source === 'override' ? 'SUPERADMIN_OVERRIDE' : 'ADMIN_TYPED',
+      actorId,
+      campaignId,
+    }),
   });
+  await updateCreatorTier(userId);
 };
 
 // Resolves the tier an admin is agreeing to. Never throws: when tier data is unavailable the
@@ -154,7 +163,11 @@ export const resolveCampaignTierOrNull = async ({
   followerCount: number;
   resolvedFollower: ResolvedAgreementFollowerCount;
   shortlist?: StoredCampaignTier | null;
-  pitch?: { selectedPlatform?: string | null; followerCount?: string | null } | null;
+  pitch?: {
+    selectedPlatform?: string | null;
+    followerCount?: string | null;
+    pendingExtractionId?: string | null;
+  } | null;
 }) => {
   if (resolvedFollower.source === 'override') return resolveAgreedTierOrNull(userId, platform, followerCount);
 
@@ -164,9 +177,12 @@ export const resolveCampaignTierOrNull = async ({
 
   try {
     // The pitch's count belongs to this platform only if it was saved for it.
-    const pitchFollowerCount =
-      !pitch?.selectedPlatform || pitch.selectedPlatform === platform ? pitch?.followerCount : null;
-    const { tier } = await resolveLiveRowTier(userId, { selectedPlatform: platform, followerCount: pitchFollowerCount });
+    const pitchIsForPlatform = !pitch?.selectedPlatform || pitch.selectedPlatform === platform;
+    const { tier } = await resolveLiveRowTier(userId, {
+      selectedPlatform: platform,
+      followerCount: pitchIsForPlatform ? pitch?.followerCount : null,
+      pendingExtractionId: pitchIsForPlatform ? pitch?.pendingExtractionId : null,
+    });
     if (tier) return tier;
   } catch (error) {
     console.warn(`Live tier lookup failed for creator ${userId}:`, error);
@@ -363,6 +379,7 @@ export const updateAgreementAmount = async (
       select: {
         selectedPlatform: true,
         followerCount: true,
+        pendingExtractionId: true,
       },
     }),
   ]);
@@ -408,14 +425,12 @@ export const updateAgreementAmount = async (
     isGuest: isGuestCreator,
     platform: normalizedPlatform,
     resolvedFollower,
+    actorId: adminId,
+    campaignId,
   });
 
   // A platform change re-prices even without a video count, so the saved tier follows the platform.
-  if (
-    isCreditTierCampaign &&
-    !isGuestCreator &&
-    ((newVideoCount !== null && newVideoCount > 0) || platformChanged)
-  ) {
+  if (isCreditTierCampaign && !isGuestCreator && ((newVideoCount !== null && newVideoCount > 0) || platformChanged)) {
     // Allow admin to proceed when tier data is unavailable — tier info will be null
     tierSnapshot = await resolveCampaignTierOrNull({
       userId: creator.id,
@@ -911,6 +926,8 @@ export const sendCreatorAgreement = async (
     isGuest: isGuestCreator,
     platform: normalizedPlatform,
     resolvedFollower,
+    actorId: adminId,
+    campaignId,
   });
 
   const existingAgreementSubmission = await prisma.submission.findFirst({

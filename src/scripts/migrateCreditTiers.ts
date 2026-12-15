@@ -13,7 +13,7 @@
  */
 
 import { PrismaClient } from '@prisma/client';
-import { getHighestFollowerCount, getTierByFollowerCount, getAllActiveTiers } from '../service/creditTierService';
+import { headlineFollowerCount, getTierByFollowerCount, getAllActiveTiers } from '../service/creditTierService';
 
 const prisma = new PrismaClient();
 
@@ -68,11 +68,7 @@ async function assignTiersToUntierredCreators() {
 
   for (const creator of creatorsToProcess) {
     try {
-      const followerCount = getHighestFollowerCount({
-        instagramFollowers: creator.instagramUser?.followers_count,
-        tiktokFollowers: creator.tiktokUser?.follower_count,
-        manualFollowers: creator.manualFollowerCount,
-      });
+      const followerCount = headlineFollowerCount(creator);
 
       if (followerCount === 0) {
         skippedBelowMinTier++;

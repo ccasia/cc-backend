@@ -14,13 +14,14 @@ import {
   assignCreditTier,
 } from '@services/guestProfileExtraction/pendingPitchMetrics';
 import { withScrapedEvidence } from '@services/guestProfileExtraction/selectedPostStats';
-import { resolveLiveRowTier } from '@services/creditTierService';
+import { resolveLiveRowTier, updateCreatorTier } from '@services/creditTierService';
 import { SocialPlatform } from '@prisma/client';
 import dayjs from 'dayjs';
 
 import { saveNotification } from './notificationController';
 import { notificationPitchForClientReview } from '@helper/notification';
 import { campaignHasClient } from '@utils/campaignFlow';
+import { LATEST_FOLLOWER_READINGS, followerReadingWrite } from '@utils/followerReadingWriter';
 import {
   CREATOR_CAMPAIGN_MEMBERSHIP_UPDATED_EVENT,
   createCreatorCampaignMembershipUpdatedPayload,
@@ -80,6 +81,7 @@ const approvalShortlistTierData = async (
     userId: string;
     selectedPlatform: SocialPlatform | null;
     followerCount: string | null;
+    pendingExtractionId?: string | null;
     campaign: { isCreditTier: boolean };
   },
   existingShortlist: { creditTierId: string | null } | null,
@@ -1650,6 +1652,7 @@ export const getPitchesV3 = async (req: Request, res: Response) => {
               instagramUser: true,
               tiktokUser: true,
               mediaKit: true,
+              ...LATEST_FOLLOWER_READINGS,
               // The pitch modal shows interest chips; without this they would
               // only arrive on the secondary creator fetch and pop in late.
               interests: {
@@ -2588,35 +2591,36 @@ export const updateGuestCreatorInfo = async (req: Request, res: Response) => {
 
         if (followerCount !== undefined) {
           if (parsedFollowerCount === null) {
-            creatorUpdateData.manualFollowerCount = null;
-            creatorUpdateData.creditTierId = null;
-            creatorUpdateData.tierUpdatedAt = new Date();
+            Object.assign(
+              creatorUpdateData,
+              followerReadingWrite({
+                platform: null,
+                followerCount: null,
+                source: 'ADMIN_TYPED',
+                actorId: userId,
+                campaignId: pitch.campaignId,
+                includeGeneral: true,
+              }),
+            );
           } else {
-            const tier = await tx.creditTier.findFirst({
-              where: {
-                isActive: true,
-                minFollowers: { lte: parsedFollowerCount },
-                OR: [{ maxFollowers: { gte: parsedFollowerCount } }, { maxFollowers: null }],
-              },
-              orderBy: [{ minFollowers: 'desc' }],
-            });
-
             // `manualFollowerCount` is the column the UI reads. Both write
-            // paths keep it in step; see risk R2.
-            creatorUpdateData.manualFollowerCount = parsedFollowerCount;
-            if (platform === 'tiktok') {
-              creatorUpdateData.manualTiktokFollowerCount = parsedFollowerCount;
-            } else if (platform === 'instagram') {
-              creatorUpdateData.manualInstagramFollowerCount = parsedFollowerCount;
-            }
-            if (tier) {
-              creatorUpdateData.creditTierId = tier.id;
-              creatorUpdateData.tierUpdatedAt = new Date();
-            }
+            // paths keep it in step.
+            Object.assign(
+              creatorUpdateData,
+              followerReadingWrite({
+                platform: platform === 'tiktok' || platform === 'instagram' ? platform : null,
+                followerCount: parsedFollowerCount,
+                source: 'ADMIN_TYPED',
+                actorId: userId,
+                campaignId: pitch.campaignId,
+                includeGeneral: true,
+              }),
+            );
           }
         }
 
         await tx.creator.update({ where: { userId: pitch.userId }, data: creatorUpdateData });
+        if (followerCount !== undefined) await updateCreatorTier(pitch.userId, tx);
       }
 
       const pitchUpdateData: any = {};
