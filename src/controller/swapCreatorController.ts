@@ -50,6 +50,37 @@ async function loadSwapUsers(
   return { guestUser, platformUser };
 }
 
+async function logLinkInCampaigns(
+  tx: Prisma.TransactionClient,
+  { guestUser, platformUser }: SwapUsers,
+  campaignIds: string[],
+  adminId: string | undefined,
+) {
+  const guestName = guestUser.name?.trim() || 'Non-platform creator';
+  const platformName = platformUser.name?.trim() || 'a platform creator';
+  const guestLink =
+    guestUser.creator?.profileLink ||
+    guestUser.creator?.instagramProfileLink ||
+    guestUser.creator?.tiktokProfileLink ||
+    null;
+  await tx.campaignLog.createMany({
+    data: campaignIds.map((campaignId) => ({
+      campaignId,
+      adminId: adminId ?? null,
+      message: `Linked non-platform creator ${guestName} to ${platformName}`,
+      metadata: {
+        action: 'link_creator',
+        guestUserId: guestUser.id,
+        guestName,
+        guestProfileLink: guestLink,
+        platformUserId: platformUser.id,
+        platformName,
+        platformEmail: platformUser.email,
+      },
+    })),
+  });
+}
+
 const CREATOR_METRIC_FIELDS = [
   'manualFollowerCount',
   'manualInstagramFollowerCount',
@@ -551,6 +582,7 @@ export const swapGuestWithPlatformCreator = async (req: Request, res: Response) 
       await copyGuestMetrics(tx, users);
       const transferData = await swapGuestInCampaign(tx, users, campaignId);
       const guestDeleted = await deleteGuestIfOrphaned(tx, guestUserId, platformUserId);
+      await logLinkInCampaigns(tx, users, [campaignId], adminId);
       const platformPitch = await tx.pitch.findFirst({
         where: { userId: platformUserId, campaignId },
         select: { id: true },
@@ -648,6 +680,7 @@ export const linkGuestAcrossCampaigns = async (req: Request, res: Response) => {
           await swapGuestInCampaign(tx, users, campaignId, false);
         }
         const guestDeleted = await deleteGuestIfOrphaned(tx, guestUserId, platformUserId);
+        await logLinkInCampaigns(tx, users, campaignIds, adminId);
         return { guestUserId, platformUserId, campaignIds, guestDeleted };
       },
       { timeout: 60_000 },
