@@ -21,6 +21,7 @@ import dayjs from 'dayjs';
 import { saveNotification } from './notificationController';
 import { notificationPitchForClientReview } from '@helper/notification';
 import { campaignHasClient } from '@utils/campaignFlow';
+import { isCSLUser, isSuperadminUser } from '@utils/briefRoles';
 import {
   CREATOR_CAMPAIGN_MEMBERSHIP_UPDATED_EVENT,
   createCreatorCampaignMembershipUpdatedPayload,
@@ -159,6 +160,17 @@ export const normalizePitchStatusForV4 = (pitch: any): string | null => {
   return legacyStatusMap[originalStatus] || originalStatus;
 };
 
+const CLIENT_DECISION_DENIED = "Only superadmins and CS leads can decide on the client's behalf.";
+
+const canDecideForClient = async (userId: string | undefined) => {
+  if (!userId) return false;
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { role: true, admin: { select: { mode: true, role: { select: { name: true } } } } },
+  });
+  return isSuperadminUser(user) || isCSLUser(user);
+};
+
 export const approvePitchByAdmin = async (req: Request, res: Response) => {
   const { pitchId } = req.params;
   const { adminComments, action, selectedPlatform } = req.body;
@@ -208,6 +220,9 @@ export const approvePitchByAdmin = async (req: Request, res: Response) => {
     const approvable = pitch.status === 'PENDING_REVIEW' || pitch.status === 'MAYBE' || pitch.status === 'INVITED';
     if (!approvable && !(isClientReview && action === 'approve')) {
       return res.status(400).json({ message: 'Pitch is not in correct status for admin approval' });
+    }
+    if (isClientReview && !(await canDecideForClient(req.userId))) {
+      return res.status(403).json({ message: CLIENT_DECISION_DENIED });
     }
 
     const isV4Campaign = pitch.campaign.submissionVersion === 'v4';
@@ -578,6 +593,9 @@ export const rejectPitchByAdmin = async (req: Request, res: Response) => {
 
     if (pitch.status !== 'PENDING_REVIEW' && pitch.status !== 'MAYBE' && pitch.status !== 'SENT_TO_CLIENT') {
       return res.status(400).json({ message: 'Pitch is not in correct status for admin rejection' });
+    }
+    if (pitch.status === 'SENT_TO_CLIENT' && !(await canDecideForClient(adminId))) {
+      return res.status(403).json({ message: CLIENT_DECISION_DENIED });
     }
 
     // Update pitch status to rejected
