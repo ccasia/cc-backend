@@ -119,7 +119,7 @@ type AwardXpInput = {
 };
 
 type AwardXpResult =
-  | { awarded: false; reason: 'duplicate' | 'unknown_action' | 'invalid_xp' | 'error' }
+  | { awarded: false; reason: 'duplicate' | 'unknown_action' | 'invalid_xp' | 'guest' | 'error' }
   | { awarded: true; xp: number; totalPoints: number; rankUp: Rank | null };
 
 const writeXp = async (
@@ -166,8 +166,15 @@ const writeXp = async (
   return { totalPoints, rankUp };
 };
 
+const isGuestUser = async (userId: string, tx: TxClient = prisma): Promise<boolean> => {
+  const creator = await tx.creator.findUnique({ where: { userId }, select: { isGuest: true } });
+  return creator?.isGuest === true;
+};
+
 export const awardXp = async (input: AwardXpInput): Promise<AwardXpResult> => {
   const { userId, actionCode, metadata, tx, periodId } = input;
+
+  if (await isGuestUser(userId, tx)) return { awarded: false, reason: 'guest' };
 
   const action = await getPointAction(actionCode, tx);
   if (!action) {
@@ -570,6 +577,8 @@ export const progressAchievement = async ({
   tx = prisma,
 }: ProgressAchievementInput): Promise<{ unlocked: boolean }> => {
   try {
+    if (await isGuestUser(userId, tx)) return { unlocked: false };
+
     const achievement = await tx.achievement.findUnique({
       where: { code },
       select: { id: true },
