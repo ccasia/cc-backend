@@ -21,6 +21,7 @@ import { publishDueReleaseNotes } from '@modules/release-note';
 import { sendArchetypeQuizPushForToday } from '@modules/archetype-quiz';
 import { reconcileStuckLogistics } from '../service/logisticsService';
 import { refreshDueInstagramTokens, refreshDueTiktokTokens } from '@services/socialTokenRefreshService';
+import { syncConnectedFollowerCounts } from '@services/followerCountSyncService';
 import { prisma } from '@/src/prisma/prisma';
 
 dayjs.extend(LocalizedFormat);
@@ -354,6 +355,23 @@ new CronJob(
     console.log('[Cronjob] Social token refresh completed:', {
       instagram: instagram.status === 'fulfilled' ? instagram.value : instagram.reason?.message,
       tiktok: tiktok.status === 'fulfilled' ? tiktok.value : tiktok.reason?.message,
+      timestamp: dayjs().tz('Asia/Kuala_Lumpur').format(),
+    });
+  },
+  null, // onComplete
+  true, // start
+  'Asia/Kuala_Lumpur',
+);
+
+// Connected follower counts only change on connect or a media kit view, so re-sync them daily.
+// Runs after the token refresh, and apart from the midnight jobs that share the same API quotas.
+new CronJob(
+  '30 4 * * *', // 04:30 AM daily
+  async function () {
+    const result = await syncConnectedFollowerCounts();
+
+    console.log('[Cronjob] Follower count sync completed:', {
+      ...result,
       timestamp: dayjs().tz('Asia/Kuala_Lumpur').format(),
     });
   },

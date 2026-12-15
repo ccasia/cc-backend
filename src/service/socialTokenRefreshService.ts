@@ -147,21 +147,58 @@ export async function refreshDueTiktokTokens(now: Date = new Date()): Promise<To
       (creator.tiktokData as { refresh_token?: unknown })?.refresh_token && tiktokRefreshDue(creator.tiktokData, now),
   );
   const { refreshed, failed } = await refreshInBatches('TiktokTokenRefresh', due, async (creator) => {
-    const tiktokData = creator.tiktokData as Record<string, any>;
-    const result = await refreshTikTokToken(decryptToken(tiktokData.refresh_token)!);
-
-    await prisma.creator.update({
-      where: { id: creator.id },
-      data: {
-        tiktokData: {
-          ...tiktokData,
-          access_token: encryptToken(result.access_token),
-          refresh_token: encryptToken(result.refresh_token),
-          expires_in: unixTime(now) + Number(result.expires_in ?? 0),
-        },
-      },
-    });
+    await refreshStoredTiktokToken(creator.id, creator.tiktokData as Record<string, any>, now);
   });
 
   return { evaluated: creators.length, refreshed, failed };
+}
+
+async function refreshStoredTiktokToken(
+  creatorId: string,
+  tiktokData: Record<string, any>,
+  now: Date,
+): Promise<string> {
+  const result = await refreshTikTokToken(decryptToken(tiktokData.refresh_token)!);
+
+  await prisma.creator.update({
+    where: { id: creatorId },
+    data: {
+      tiktokData: {
+        ...tiktokData,
+        access_token: encryptToken(result.access_token),
+        refresh_token: encryptToken(result.refresh_token),
+        expires_in: unixTime(now) + Number(result.expires_in ?? 0),
+      },
+    },
+  });
+
+  return result.access_token;
+}
+
+/** A TikTok access token lasts 24 hours. Refresh when it has under 5 minutes left. */
+const TIKTOK_ACCESS_TOKEN_MARGIN = 5 * 60;
+
+/**
+ * Returns a usable TikTok access token, refreshing it first when it is expired
+ * or its expiry is unknown (connect stores a relative `expires_in`).
+ */
+export async function getUsableTiktokToken(
+  creatorId: string,
+  tiktokData: unknown,
+  now: Date = new Date(),
+): Promise<string> {
+  const data = (tiktokData ?? {}) as Record<string, any>;
+  const expiresIn = data.expires_in;
+  const stillValid =
+    typeof expiresIn === 'number' &&
+    expiresIn >= UNIX_TIME_FLOOR &&
+    expiresIn - unixTime(now) > TIKTOK_ACCESS_TOKEN_MARGIN;
+
+  if (stillValid && data.access_token) {
+    const accessToken = decryptToken(data.access_token);
+    if (accessToken) return accessToken;
+  }
+
+  if (!data.refresh_token) throw new Error('TikTok refresh token not found');
+  return refreshStoredTiktokToken(creatorId, data, now);
 }
