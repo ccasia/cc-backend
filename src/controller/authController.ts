@@ -2216,6 +2216,9 @@ export const resendVerificationCode = async (req: Request, res: Response) => {
 
     await whatsapp.sendVerificationCode(phoneNumber, token);
 
+    // regenerate() swaps in an empty session, so keep userId/attempts from the old one.
+    const previousOtp = req.session.otp;
+
     await new Promise<void>((resolve, reject) => {
       req.session.regenerate((err) => {
         if (err) reject(err);
@@ -2223,14 +2226,12 @@ export const resendVerificationCode = async (req: Request, res: Response) => {
       });
     });
 
-    const currentAttempt = req.session?.otp?.attempts;
-
     req.session.otp = {
-      ...req.session.otp,
+      ...previousOtp,
       secret,
       phone: phoneNumber,
       sentAt: dayjs().toDate(),
-      attempts: currentAttempt + 1,
+      attempts: previousOtp.attempts + 1,
       isCodeUsed: false,
     };
 

@@ -20,7 +20,7 @@ import { verifyGoogleIdToken } from '@/src/utils/google';
 import WhatsappSetting from '@/src/service/whatsappSetting';
 import { progressAchievement } from '@/src/modules/gamification';
 import { generate, generateSecret, verify } from 'otplib';
-import { normalizePhone } from '@/src/service/phone_number';
+import { getCountryShortCode, normalizePhone } from '@/src/service/phone_number';
 
 interface MobileCreatorData {
   phone?: string;
@@ -169,6 +169,16 @@ export const register = async (
     }
   }
 
+  // Stored phoneNumber keeps the "<code> <number>" format check-phone matches on;
+  // only the WhatsApp send uses E.164.
+  const phone = creatorData?.phone
+    ? normalizePhone(creatorData.phone, getCountryShortCode(creatorData.Nationality ?? null))
+    : null;
+
+  if (phone?.status === 'invalid') {
+    return res.status(400).json({ success: false, message: 'Please enter a valid phone number' });
+  }
+
   try {
     const normalizedEmail = email.toLowerCase();
 
@@ -176,9 +186,9 @@ export const register = async (
       where: { email: { mode: 'insensitive', equals: normalizedEmail } },
     });
 
-    // 'deleted' rows are soft-deleted archives whose data must survive — never
-    // let them fall through to the cleanup delete below.
-    if (existing?.status === 'active' || existing?.status === 'deleted') {
+    // Only an abandoned 'pending' sign-up may be replaced. Every other status
+    // (active, deleted archives, banned/suspended/etc., guests) must survive.
+    if (existing && existing.status !== 'pending') {
       return res.status(409).json({ success: false, message: 'Email already exists' });
     }
 
@@ -187,7 +197,7 @@ export const register = async (
     const { user, shortCode } = await prisma.$transaction(async (tx) => {
       // Abandoned, unverified attempt for this email — wipe it so this one starts clean.
       // Requires onDelete: Cascade from creator / interest / emailVerification -> user.
-      if (existing && existing.status !== 'active') {
+      if (existing?.status === 'pending') {
         await tx.user.delete({ where: { id: existing.id } });
       }
 
@@ -262,16 +272,18 @@ export const register = async (
       // Generate current token
       const token = await generate({ secret });
 
+      const whatsappPhone = phone?.status === 'valid' ? phone.e164 : user.phoneNumber!;
+
       req.session.otp = {
         secret,
-        phone: user.phoneNumber!,
+        phone: whatsappPhone,
         sentAt: dayjs().toDate(),
         attempts: 0,
         isCodeUsed: false,
         userId: user.id,
       };
 
-      await whatsapp.sendVerificationCode(user.phoneNumber!, token);
+      await whatsapp.sendVerificationCode(whatsappPhone, token);
       // await mobileCreatorVerificationEmail(user.email, shortCode);
     } catch (mailError) {
       console.error('Verification code send failed:', mailError);
@@ -281,6 +293,7 @@ export const register = async (
         emailSent: false,
         message: 'Account created but the verification email failed to send. Please resend.',
         email: user.email,
+        phoneNumber: user.phoneNumber,
       });
     }
 
@@ -1064,6 +1077,15 @@ const handleSocialSignIn = async ({
   // above, so this only rejects pre-existing non-creator accounts.
   if (user.role !== 'creator') {
     return res.status(403).json({ success: false, message: 'This app is for creators only.' });
+  }
+
+  // A provider-verified email proves ownership just like `verifyEmail` does, so
+  // finish a stuck sign-up instead of issuing tokens to a still-pending account.
+  if (user.status === 'pending' && emailVerified === true && normalizedEmail === user.email.toLowerCase()) {
+    [user] = await prisma.$transaction([
+      prisma.user.update({ where: { id: user.id }, data: { status: 'active' } }),
+      prisma.emailVerification.deleteMany({ where: { user: { id: user.id } } }),
+    ]);
   }
 
   // Issue tokens — same inline pattern as mobile `login`.
