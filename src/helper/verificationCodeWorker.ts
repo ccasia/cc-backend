@@ -3,6 +3,8 @@ import connection from '@configs/redis';
 import axios from 'axios';
 import { WhatsappSetting } from '@prisma/client';
 
+const maskPhone = (phone: string) => `${'*'.repeat(Math.max(0, phone.length - 4))}${phone.slice(-4)}`;
+
 const worker = new Worker(
   'verification-code',
   async (job) => {
@@ -52,7 +54,14 @@ const worker = new Worker(
       });
       console.log(res.data);
     } catch (error) {
-      console.log(error);
+      // Rethrow so BullMQ marks the job failed instead of completed.
+      console.error('Verification code send failed:', {
+        jobId: job.id,
+        to: maskPhone(String(data.to)),
+        status: axios.isAxiosError(error) ? error.response?.status : undefined,
+        meta: axios.isAxiosError(error) ? JSON.stringify(error.response?.data) : (error as Error)?.message,
+      });
+      throw error;
     }
   },
   { connection },
