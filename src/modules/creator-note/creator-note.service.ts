@@ -36,6 +36,8 @@ export const writableThread = (role: NoteRole): CreatorNoteThread => (role === '
 /** Who can read a thread / who can write (and be @mentioned) in it. */
 const readersOf = (thread: CreatorNoteThread): NoteRole[] => (thread === 'CLIENT' ? ['admin', 'client'] : ['admin']);
 const writersOf = (thread: CreatorNoteThread): NoteRole[] => (thread === 'CLIENT' ? ['client'] : ['admin']);
+export const canPostIn = (role: NoteRole, thread: CreatorNoteThread): boolean =>
+  thread === writableThread(role) || (role === 'admin' && thread === 'CLIENT');
 
 const userSelect = { id: true, name: true, photoURL: true } satisfies Prisma.UserSelect;
 
@@ -248,7 +250,7 @@ export const getThread = async (
 
   return {
     thread,
-    canPost: writableThread(role) === thread,
+    canPost: canPostIn(role, thread),
     notes: notes.map(toDto),
     pinned: toDtoOrNull(pinned),
     participants,
@@ -271,7 +273,7 @@ const assertCreatorOnCampaign = async (campaignId: string, creatorId: string) =>
   if (!pitch && !shortlisted) throw new CreatorNoteError(404, 'Creator not found on this campaign');
 };
 
-/** A note in the author's own thread: internal for admins, client for clients. */
+/** A note in the author's own thread (internal for admins, client for clients), or an admin's reply in the client thread. */
 export const createNote = async (
   campaignId: string,
   creatorId: string,
@@ -279,10 +281,13 @@ export const createNote = async (
   role: NoteRole,
   text: string,
   pinned: boolean,
+  requested?: CreatorNoteThread,
 ): Promise<NoteDto> => {
+  const thread = requested ?? writableThread(role);
+  if (!canPostIn(role, thread)) throw new CreatorNoteError(403, 'Forbidden');
+  if (pinned && thread !== writableThread(role)) throw new CreatorNoteError(403, 'Forbidden');
   await assertCreatorOnCampaign(campaignId, creatorId);
 
-  const thread = writableThread(role);
   // Only people who can write in the thread can be mentioned in it.
   const mentions = await filterAllowedUsers(campaignId, parseMentionIds(text), writersOf(thread));
 

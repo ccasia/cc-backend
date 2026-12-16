@@ -31,7 +31,7 @@ const actionLimiter = limiter(60 * 1000, 60, 'Too many actions, please slow down
 const identifyLimiter = limiter(60 * 1000, 10, 'Too many attempts, try again in a minute.');
 const verifyLimiter = limiter(60 * 1000, 20, 'Too many attempts, try again in a minute.');
 // Passphrases are short; keep guessing slow
-const unlockLimiter = limiter(15 * 60 * 1000, 10, 'Too many passphrase attempts, try again later.');
+const unlockLimiter = limiter(15 * 60 * 1000, 10, 'Too many password attempts, try again later.');
 
 router.get('/:token', readLimiter, loadReviewLink, getReview);
 router.post('/:token/unlock', unlockLimiter, loadReviewLink, unlockReview);
