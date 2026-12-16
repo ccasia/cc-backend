@@ -55,7 +55,7 @@ export const loadReviewLink = async (req: Request, res: Response, next: NextFunc
 /** Links with a passphrase stay closed until this browser has unlocked them (members skip it). */
 export const requireUnlocked = (_req: Request, res: Response, next: NextFunction) => {
   if (reviewSessionOf(res).unlocked || reviewViewerOf(res).member) return next();
-  return res.status(401).json({ message: 'This review link needs a passphrase', passphraseRequired: true });
+  return res.status(401).json({ message: 'This review link needs a password', passphraseRequired: true });
 };
 
 /**

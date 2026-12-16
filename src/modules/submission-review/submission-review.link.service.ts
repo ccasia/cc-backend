@@ -23,7 +23,7 @@ export const buildReviewLinkUrl = (token: string) => {
 export interface ReviewLinkSettings {
   allowComments?: boolean;
   allowApprovals?: boolean;
-  /** A string sets the passphrase, null removes it, undefined leaves it alone. */
+  /** A string sets the password, null removes it, undefined leaves it alone. */
   passphrase?: string | null;
 }
 
@@ -34,7 +34,7 @@ const PASSPHRASE_MAX_LENGTH = 128;
 const findReviewableSubmission = async (submissionId: string) => {
   const submission = await prisma.submission.findUnique({
     where: { id: submissionId },
-    select: { id: true, submissionVersion: true, campaignId: true, userId: true, reviewLink: true },
+    select: { id: true, submissionVersion: true, campaignId: true, reviewLink: true },
   });
 
   if (!submission) throw new ReviewLinkError(404, 'Submission not found');
@@ -45,23 +45,15 @@ const findReviewableSubmission = async (submissionId: string) => {
   return submission;
 };
 
-type ReviewableSubmission = Awaited<ReturnType<typeof findReviewableSubmission>>;
-
-const creatorKey = (submission: ReviewableSubmission) => ({
-  campaignId: submission.campaignId,
-  creatorId: submission.userId,
-});
-
-/** The creator's settings in this campaign, made with the defaults the first time. */
-const findOrCreateSettings = async (submission: ReviewableSubmission) => {
-  const where = { campaignId_creatorId: creatorKey(submission) };
+/** The campaign's settings, made with the defaults the first time. */
+const findOrCreateSettings = async (campaignId: string) => {
+  const where = { campaignId };
   const existing = await prisma.submissionReviewSettings.findUnique({ where });
   if (existing) return existing;
 
   try {
-    return await prisma.submissionReviewSettings.create({ data: creatorKey(submission) });
+    return await prisma.submissionReviewSettings.create({ data: { campaignId } });
   } catch (error) {
-    // Made by another request at the same moment: use that one
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
       return prisma.submissionReviewSettings.findUniqueOrThrow({ where });
     }
@@ -73,92 +65,81 @@ const settingsResponse = (settings: SubmissionReviewSettings | null) => ({
   allowComments: settings?.allowComments ?? true,
   allowApprovals: settings?.allowApprovals ?? true,
   hasPassphrase: Boolean(settings?.passphraseEncrypted),
-  // Admin-only responses: the admin who shares the links passes this on to the client
   passphrase: settings?.passphraseEncrypted ? decryptPassphrase(settings.passphraseEncrypted) : null,
 });
 
-const linkResponse = (link: SubmissionReviewLink | null) =>
-  link
-    ? {
-        url: link.revokedAt ? null : buildReviewLinkUrl(link.token),
-        createdAt: link.createdAt,
-        updatedAt: link.updatedAt,
-        revokedAt: link.revokedAt,
-      }
-    : null;
+const linkResponse = (link: SubmissionReviewLink) => ({
+  url: link.revokedAt ? null : buildReviewLinkUrl(link.token),
+  createdAt: link.createdAt,
+  updatedAt: link.updatedAt,
+  revokedAt: link.revokedAt,
+});
 
-/**
- * What the admin side shows for a submission: its own link, and its creator's settings in the
- * campaign with how many of their links are live (what turning off would cut).
- */
-const reviewLinkState = async (submission: ReviewableSubmission, link: SubmissionReviewLink | null) => {
-  const settings = await prisma.submissionReviewSettings.findUnique({
-    where: { campaignId_creatorId: creatorKey(submission) },
-  });
+const findCampaign = async (campaignId: string) => {
+  const campaign = await prisma.campaign.findUnique({ where: { id: campaignId }, select: { id: true } });
+  if (!campaign) throw new ReviewLinkError(404, 'Campaign not found');
+};
+
+/** The campaign's settings, with how many of its links are live (what turning off would cut). */
+const campaignSettingsState = async (campaignId: string) => {
+  const settings = await prisma.submissionReviewSettings.findUnique({ where: { campaignId } });
   const activeLinks = settings
     ? await prisma.submissionReviewLink.count({ where: { settingsId: settings.id, revokedAt: null } })
     : 0;
-  return { link: linkResponse(link), settings: settingsResponse(settings), activeLinks };
+  return { settings: settingsResponse(settings), activeLinks };
 };
 
-export type ReviewLinkState = Awaited<ReturnType<typeof reviewLinkState>>;
+export type ReviewLinkSettingsState = Awaited<ReturnType<typeof campaignSettingsState>>;
 
-export const getReviewLink = async (submissionId: string) => {
-  const submission = await findReviewableSubmission(submissionId);
-  return reviewLinkState(submission, submission.reviewLink);
+export const getCampaignReviewLinkSettings = async (campaignId: string) => {
+  await findCampaign(campaignId);
+  return campaignSettingsState(campaignId);
 };
 
 /**
- * Returns the submission's active link, creating it on first use under its creator's settings.
+ * Returns the submission's active link, creating it on first use under its campaign's settings.
  * A revoked link is rotated to a fresh token so the old URL stays dead.
  */
 export const getOrCreateReviewLink = async (submissionId: string, adminId: string) => {
   const submission = await findReviewableSubmission(submissionId);
   const { reviewLink } = submission;
 
-  let link = reviewLink;
-  if (reviewLink?.revokedAt) {
+  let link: SubmissionReviewLink;
+  if (reviewLink && !reviewLink.revokedAt) {
+    link = reviewLink;
+  } else if (reviewLink) {
     link = await prisma.submissionReviewLink.update({
       where: { id: reviewLink.id },
       data: { token: generateToken(), revokedAt: null, createdById: adminId },
     });
-  } else if (!reviewLink) {
-    const settings = await findOrCreateSettings(submission);
+  } else {
+    const settings = await findOrCreateSettings(submission.campaignId);
     try {
       link = await prisma.submissionReviewLink.create({
         data: { submissionId, settingsId: settings.id, token: generateToken(), createdById: adminId },
       });
     } catch (error) {
-      // Two CS copying at once: the loser reads the winner's link
       if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')) throw error;
       link = await prisma.submissionReviewLink.findUniqueOrThrow({ where: { submissionId } });
     }
   }
 
-  return reviewLinkState(submission, link);
+  return { link: linkResponse(link) };
 };
 
-/** Turns off every live link of the submission's creator in its campaign. */
-export const revokeCreatorReviewLinks = async (submissionId: string) => {
-  const submission = await findReviewableSubmission(submissionId);
-  const settings = await prisma.submissionReviewSettings.findUnique({
-    where: { campaignId_creatorId: creatorKey(submission) },
+/** Turns off every live link in the campaign. */
+export const revokeCampaignReviewLinks = async (campaignId: string) => {
+  await findCampaign(campaignId);
+  await prisma.submissionReviewLink.updateMany({
+    where: { settings: { campaignId }, revokedAt: null },
+    data: { revokedAt: new Date() },
   });
-
-  if (settings) {
-    await prisma.submissionReviewLink.updateMany({
-      where: { settingsId: settings.id, revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
-  }
-
-  const link = submission.reviewLink && (await prisma.submissionReviewLink.findUnique({ where: { submissionId } }));
-  return reviewLinkState(submission, link);
+  return campaignSettingsState(campaignId);
 };
 
-/** Changes the creator's settings, for all of their links in the campaign (and later ones). */
-export const updateReviewLinkSettings = async (submissionId: string, changes: ReviewLinkSettings) => {
-  const submission = await findReviewableSubmission(submissionId);
+/** Changes the campaign's settings, for all of its links (and later ones). */
+export const updateCampaignReviewLinkSettings = async (campaignId: string, changes: ReviewLinkSettings) => {
+  await findCampaign(campaignId);
 
   const data: { allowComments?: boolean; allowApprovals?: boolean; passphraseEncrypted?: string | null } = {};
 
@@ -170,13 +151,13 @@ export const updateReviewLinkSettings = async (submissionId: string, changes: Re
   } else if (changes.passphrase !== undefined) {
     const passphrase = changes.passphrase.trim();
     if (passphrase.length < PASSPHRASE_MIN_LENGTH || passphrase.length > PASSPHRASE_MAX_LENGTH) {
-      throw new ReviewLinkError(400, `Passphrase must be ${PASSPHRASE_MIN_LENGTH}-${PASSPHRASE_MAX_LENGTH} characters`);
+      throw new ReviewLinkError(400, `Password must be ${PASSPHRASE_MIN_LENGTH}-${PASSPHRASE_MAX_LENGTH} characters`);
     }
     data.passphraseEncrypted = encryptPassphrase(passphrase);
   }
 
-  const settings = await findOrCreateSettings(submission);
+  const settings = await findOrCreateSettings(campaignId);
   await prisma.submissionReviewSettings.update({ where: { id: settings.id }, data });
 
-  return reviewLinkState(submission, submission.reviewLink);
+  return campaignSettingsState(campaignId);
 };

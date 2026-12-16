@@ -89,7 +89,6 @@ model User {
   releaseNotesCreated               ReleaseNote[]                      @relation("ReleaseNoteCreatedBy")
   appVersionPoliciesUpdated         AppVersionPolicy[]                 @relation("AppVersionPolicyUpdatedBy")
   submissionReviewLinksCreated      SubmissionReviewLink[]             @relation("SubmissionReviewLinkCreatedBy")
-  submissionReviewSettings          SubmissionReviewSettings[]         @relation("SubmissionReviewSettingsCreator")
   submissionReviewer                SubmissionReviewer?                @relation("SubmissionReviewerUser")
   resetPasswordToken                ResetPasswordToken?
   seenMessages                      SeenMessage[]
@@ -789,7 +788,7 @@ model Campaign {
   shortlisted                   ShortListedCreator[]
   submission                    Submission[]
   submissionPostingUrls         SubmissionPostingUrl[]
-  submissionReviewSettings      SubmissionReviewSettings[]
+  submissionReviewSettings      SubmissionReviewSettings?
   thread                        Thread?
   uploadSessions                UploadSession[]
   video                         Video[]
@@ -1881,7 +1880,7 @@ model SubmissionReviewLink {
   id           String                   @id @default(cuid())
   token        String                   @unique
   submissionId String                   @unique
-  /// The creator's settings in this campaign, shared by all of their links
+  /// The campaign's settings, shared by all of its links
   settingsId   String
   createdById  String
   revokedAt    DateTime?
@@ -1895,13 +1894,11 @@ model SubmissionReviewLink {
   @@index([settingsId])
 }
 
-/// Review link settings for one creator in one campaign, shared by all of their submissions'
-/// links: the same switches, one passphrase (unlocking one link unlocks them all), and turning
-/// off cuts every link.
+/// Review link settings for one campaign, shared by all of its submissions' links: the same
+/// switches, one password (unlocking one link unlocks them all), and turning off cuts every link.
 model SubmissionReviewSettings {
   id                  String                 @id @default(cuid())
-  campaignId          String
-  creatorId           String
+  campaignId          String                 @unique
   allowComments       Boolean                @default(true)
   allowApprovals      Boolean                @default(true)
   /// Encrypted, so admins can see it (see src/modules/submission-review/submission-review.passphrase.ts). Null: no passphrase.
@@ -1909,10 +1906,7 @@ model SubmissionReviewSettings {
   createdAt           DateTime               @default(now())
   updatedAt           DateTime               @updatedAt
   campaign            Campaign               @relation(fields: [campaignId], references: [id], onDelete: Cascade)
-  creator             User                   @relation("SubmissionReviewSettingsCreator", fields: [creatorId], references: [id], onDelete: Cascade)
   links               SubmissionReviewLink[]
-
-  @@unique([campaignId, creatorId])
 }
 
 /// Someone acting through a review link, by the email they verified with a code. Each gets its

@@ -36,10 +36,10 @@ import {
   sendVideoFeedbackToClient,
 } from '../controller/submissionV4Controller';
 import {
-  getSubmissionReviewLink,
+  revokeReviewLinks,
+  getReviewLinkSettings,
+  updateReviewLinkSettings,
   createSubmissionReviewLink,
-  revokeSubmissionReviewLink,
-  updateSubmissionReviewLinkSettings,
 } from '@modules/submission-review/submission-review.link.controller';
 
 import { authenticate } from '../middleware/authenticate';
@@ -128,9 +128,9 @@ router.post('/submission/:submissionId/send-to-creator', isAdmin, sendVideoFeedb
 router.post('/submission/:submissionId/send-to-client', isAdmin, sendVideoFeedbackToClient);
 
 // Login-free client review link (public side lives in modules/submission-review)
-router.get('/submission/:submissionId/review-link', isAdmin, getSubmissionReviewLink);
 router.post('/submission/:submissionId/review-link', isAdmin, createSubmissionReviewLink);
-router.patch('/submission/:submissionId/review-link', isAdmin, updateSubmissionReviewLinkSettings);
-router.delete('/submission/:submissionId/review-link', isAdmin, revokeSubmissionReviewLink);
+router.get('/campaign/:campaignId/review-link-settings', isAdmin, getReviewLinkSettings);
+router.patch('/campaign/:campaignId/review-link-settings', isAdmin, updateReviewLinkSettings);
+router.delete('/campaign/:campaignId/review-links', isAdmin, revokeReviewLinks);
 
 export default router;

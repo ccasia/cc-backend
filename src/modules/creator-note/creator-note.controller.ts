@@ -81,9 +81,12 @@ export const getThreadHandler = async (req: Request, res: Response) => {
 
 export const createNoteHandler = async (req: Request, res: Response) => {
   const { campaignId, creatorId } = req.params;
-  const { text, pinned } = req.body ?? {};
+  const { text, pinned, thread } = req.body ?? {};
 
   if (typeof text !== 'string') return res.status(400).json({ message: 'text is required' });
+  if (thread !== undefined && thread !== 'INTERNAL' && thread !== 'CLIENT') {
+    return res.status(400).json({ message: "thread must be 'INTERNAL' or 'CLIENT'" });
+  }
   if (pinned !== undefined && typeof pinned !== 'boolean') {
     return res.status(400).json({ message: 'pinned must be a boolean' });
   }
@@ -94,7 +97,7 @@ export const createNoteHandler = async (req: Request, res: Response) => {
   }
 
   try {
-    const note = await createNote(campaignId, creatorId, actorOf(res), roleOf(res), trimmed, pinned === true);
+    const note = await createNote(campaignId, creatorId, actorOf(res), roleOf(res), trimmed, pinned === true, thread);
     return res.status(201).json(note);
   } catch (error) {
     return handleError(res, error, 'Error creating creator note');
