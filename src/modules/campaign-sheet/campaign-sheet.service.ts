@@ -67,21 +67,40 @@ const STAGE_OF: Record<SubmissionStatus, SubmissionStage> = {
   COMPLETED: 'POSTED',
 };
 
+const ITEM_TYPE_ORDER = ['VIDEO', 'PHOTO', 'RAW_FOOTAGE', 'FIRST_DRAFT', 'FINAL_DRAFT', 'POSTING', 'OTHER'];
+
 export interface SubmissionSummary {
   stage: SubmissionStage;
-  posted: number;
-  total: number;
+  items: { type: string; stage: SubmissionStage | 'NOT_STARTED' }[];
 }
 
-const summarizeSubmissions = (statuses: SubmissionStatus[]): SubmissionSummary | null => {
-  if (!statuses.length) return null;
+type SheetSubmission = {
+  userId: string;
+  status: SubmissionStatus;
+  submissionVersion: string | null;
+  contentOrder: number | null;
+  submissionType: { type: string } | null;
+};
+
+const itemRank = (s: SheetSubmission) => {
+  const typeRank = ITEM_TYPE_ORDER.indexOf(s.submissionType?.type ?? 'OTHER');
+  return (typeRank === -1 ? ITEM_TYPE_ORDER.length : typeRank) * 10000 + (s.contentOrder ?? 0);
+};
+
+const summarizeSubmissions = (submissions: SheetSubmission[]): SubmissionSummary | null => {
+  if (!submissions.length) return null;
   // Older campaigns create later steps (e.g. final draft) as NOT_STARTED up front; ignore those
   // unless nothing has started yet, so they don't hide the step the creator is actually on.
-  const started = statuses.filter((s) => s !== 'NOT_STARTED');
-  const relevant = started.length ? started : statuses;
-  const stages = relevant.map((s) => STAGE_OF[s]);
-  const stage = SUBMISSION_STAGES.find((s) => stages.includes(s)) ?? 'IN_PROGRESS';
-  return { stage, posted: stages.filter((s) => s === 'POSTED').length, total: relevant.length };
+  const counted = submissions.filter((s) => s.status !== 'NOT_STARTED' || s.submissionVersion === 'v4');
+  const relevant = counted.length ? counted : submissions;
+  const stages = relevant.map((s) => STAGE_OF[s.status]);
+  const items = [...relevant]
+    .sort((a, b) => itemRank(a) - itemRank(b))
+    .map((s) => ({
+      type: s.submissionType?.type ?? 'OTHER',
+      stage: s.status === 'NOT_STARTED' ? ('NOT_STARTED' as const) : STAGE_OF[s.status],
+    }));
+  return { stage: SUBMISSION_STAGES.find((s) => stages.includes(s)) ?? 'IN_PROGRESS', items };
 };
 
 export type ReceiptStage = 'AWAITING' | 'PENDING_REVIEW' | 'REJECTED' | 'APPROVED' | 'INVOICED';
@@ -104,19 +123,26 @@ function groupBy<T extends { userId: string }>(items: T[]): Map<string, T[]> {
 
 /**
  * Everything the Master List Sheet needs beyond the pitch list: column options, the option picked
- * per creator, and each creator's submission (and, for admins, receipt) status.
+ * per creator, each creator's submission (and, for admins, receipt) status, and whether their
+ * signed agreement was approved.
  */
 export const getSheet = async (campaignId: string, includeReceipts: boolean) => {
-  const submissionsQuery: Promise<{ userId: string; status: SubmissionStatus }[]> = prisma.submission.findMany({
+  const submissionsQuery: Promise<SheetSubmission[]> = prisma.submission.findMany({
     where: { campaignId, submissionType: { type: { not: 'AGREEMENT_FORM' } } },
-    select: { userId: true, status: true },
+    select: {
+      userId: true,
+      status: true,
+      submissionVersion: true,
+      contentOrder: true,
+      submissionType: { select: { type: true } },
+    },
   });
 
   // If the queries below fail first, this one must not become an unhandled rejection.
   // Awaiting it later still throws its own error.
   submissionsQuery.catch(() => undefined);
 
-  const [options, values] = await Promise.all([
+  const [options, values, approvedAgreements] = await Promise.all([
     prisma.campaignSheetOption.findMany({
       where: { campaignId },
       orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
@@ -125,6 +151,11 @@ export const getSheet = async (campaignId: string, includeReceipts: boolean) => 
     prisma.campaignSheetValue.findMany({
       where: { campaignId },
       select: { userId: true, column: true, optionId: true },
+    }),
+    prisma.submission.findMany({
+      where: { campaignId, status: 'APPROVED', submissionType: { type: 'AGREEMENT_FORM' } },
+      select: { userId: true },
+      distinct: ['userId'],
     }),
   ]);
   // Started above, so it ran alongside the two queries.
@@ -149,9 +180,12 @@ export const getSheet = async (campaignId: string, includeReceipts: boolean) => 
   const receiptsByUser = groupBy(receipts);
   const receiptUsers = new Set(receiptAgreements.map((a) => a.userId));
 
-  const statuses: Record<string, { submission: SubmissionSummary | null; receipt?: ReceiptStage | null }> = {};
+  const statuses: Record<
+    string,
+    { submission: SubmissionSummary | null; receipt?: ReceiptStage | null; agreementApproved?: boolean }
+  > = {};
   submissionsByUser.forEach((list, userId) => {
-    statuses[userId] = { submission: summarizeSubmissions(list.map((s) => s.status)) };
+    statuses[userId] = { submission: summarizeSubmissions(list) };
   });
   if (includeReceipts) {
     receiptUsers.forEach((userId) => {
@@ -161,6 +195,9 @@ export const getSheet = async (campaignId: string, includeReceipts: boolean) => 
       };
     });
   }
+  approvedAgreements.forEach(({ userId }) => {
+    statuses[userId] = { ...(statuses[userId] ?? { submission: null }), agreementApproved: true };
+  });
 
   return {
     options: Object.fromEntries(

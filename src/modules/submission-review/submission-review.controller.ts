@@ -68,7 +68,7 @@ export const getReview = async (_req: Request, res: Response) => {
     if (viewer.member) session.unlocked = true;
 
     if (!session.unlocked) {
-      return res.status(401).json({ message: 'This review link needs a passphrase', passphraseRequired: true });
+      return res.status(401).json({ message: 'This review link needs a password', passphraseRequired: true });
     }
 
     // Verified on another link: they're known here too, without a new code
@@ -86,7 +86,7 @@ export const unlockReview = async (req: Request, res: Response) => {
   try {
     const link = reviewLinkOf(res);
     if (!(await unlockReviewLink(link, req.body?.passphrase))) {
-      return res.status(401).json({ message: 'Incorrect passphrase', passphraseRequired: true });
+      return res.status(401).json({ message: 'Incorrect password', passphraseRequired: true });
     }
 
     reviewSessionOf(res).unlocked = true;

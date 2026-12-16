@@ -26,9 +26,9 @@ import { VerifiedIdentity } from './submission-review.verification.service';
  * Public (login-free) side of submission review links. Anyone with the URL can view; acting
  * needs a name + an email verified with a one-time code (submission-review.verification.service),
  * remembered in a signed httpOnly cookie that covers every link in that browser. A link's
- * switches and passphrase are its creator's in that campaign (SubmissionReviewSettings, shared by
- * all their links), and unlocking is remembered per those settings, so one passphrase entry opens
- * all of a creator's links. See SubmissionReviewLink / SubmissionReviewer.
+ * switches and password are its campaign's (SubmissionReviewSettings, shared by all its links),
+ * and unlocking is remembered per those settings, so one password entry opens all of the
+ * campaign's links. See SubmissionReviewLink / SubmissionReviewer.
  */
 
 export const REVIEW_COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days, renewed on each visit
@@ -109,7 +109,7 @@ const policyOf = (link: ResolvedReviewLink) => STAGE_POLICIES[link.stage];
  * reviewerId; it's ignored, so those reviewers verify on their next action.)
  */
 interface ReviewCookiePayload {
-  /** The creator settings this unlock is for (their passphrase covers all their links) */
+  /** The campaign settings this unlock is for (their password covers all its links) */
   settingsId: string;
   /** Fingerprint of the stored passphrase the browser unlocked with; stale once it changes. */
   unlocked?: string;
@@ -131,7 +131,7 @@ const cookieSecret = () => {
   return secret as Secret;
 };
 
-/** Per creator settings, not per link: unlocking one of a creator's links unlocks them all. */
+/** Per campaign settings, not per link: unlocking one of a campaign's links unlocks them all. */
 export const reviewCookieName = (link: ResolvedReviewLink) => `srl_${link.settingsId}`;
 
 export const reviewCookieOptions = () => ({
@@ -783,6 +783,6 @@ export const authorizeReviewSocket = async (reviewToken: string, cookieHeader: s
   const link = await resolveReviewLink(reviewToken);
   // Only the passphrase matters here, not who the browser is
   const session = await readReviewSession(link, parseCookieHeader(cookieHeader)[reviewCookieName(link)], null);
-  if (!session.unlocked) throw new ClientReviewError(401, { message: 'This review link needs a passphrase' });
+  if (!session.unlocked) throw new ClientReviewError(401, { message: 'This review link needs a password' });
   return link.submissionId;
 };
