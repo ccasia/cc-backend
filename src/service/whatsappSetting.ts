@@ -78,7 +78,7 @@ class WhatsappSetting {
     await whatsappQueue.add(
       'verification-code',
       { to, settings: this.#initialized, code: token },
-      { removeOnComplete: true },
+      { removeOnComplete: true, removeOnFail: 100 },
     );
 
     return { success: true };
