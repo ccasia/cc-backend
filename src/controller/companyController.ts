@@ -111,6 +111,12 @@ export const getAllCompanies = async (_req: Request, res: Response) => {
   }
 };
 
+// Creators who have been sent an agreement for the campaign
+const sentAgreementSelect = {
+  where: { isSent: true },
+  select: { userId: true },
+} as const;
+
 export const getCompanyById = async (req: Request, res: Response) => {
   const { id } = req.params;
   try {
@@ -130,6 +136,7 @@ export const getCompanyById = async (req: Request, res: Response) => {
                     images: true,
                   },
                 },
+                creatorAgreement: sentAgreementSelect,
               },
             },
           },
@@ -156,6 +163,7 @@ export const getCompanyById = async (req: Request, res: Response) => {
                 images: true,
               },
             },
+            creatorAgreement: sentAgreementSelect,
           },
         },
         clients: true,
@@ -163,6 +171,16 @@ export const getCompanyById = async (req: Request, res: Response) => {
     });
 
     if (!company) return res.status(404).json({ message: 'Company not found' });
+
+    // Replace the agreement rows with a count: one creator can have several sent agreements
+    // (agreement rounds), so count distinct creators.
+    const withSentCreatorCount = <T extends { creatorAgreement: { userId: string }[] }>({
+      creatorAgreement,
+      ...campaign
+    }: T) => ({
+      ...campaign,
+      sentCreatorCount: new Set(creatorAgreement.map((agreement) => agreement.userId)).size,
+    });
 
     const activeSubscriptions = company.subscriptions.filter((sub) => sub.status === 'ACTIVE');
 
@@ -212,6 +230,11 @@ export const getCompanyById = async (req: Request, res: Response) => {
 
     return res.status(200).json({
       ...company,
+      brand: company.brand.map((brand) => ({
+        ...brand,
+        campaign: brand.campaign.map(withSentCreatorCount),
+      })),
+      campaign: company.campaign.map(withSentCreatorCount),
       subscriptions: sanitizedSubs,
       creditSummary,
     });
