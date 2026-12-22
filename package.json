@@ -1,6 +1,6 @@
 {
   "name": "cc_backend",
-  "version": "1.0.2",
+  "version": "1.0.1",
   "description": "Backend structure for Cult Creative projects to handle APIs for social media platform.",
   "author": "Cult Creative",
   "license": "MIT",
