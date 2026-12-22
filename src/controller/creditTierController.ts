@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { prisma } from '@/src/prisma/prisma';
+import { getFollowerSyncStatus, runFollowerSyncWithLock } from '@services/followerSyncService';
 
 const getPlatformFollowers = (creator: any, platform: 'instagram' | 'tiktok'): number => {
   if (platform === 'instagram') {
@@ -220,5 +221,35 @@ export const deleteCreditTier = async (req: Request, res: Response) => {
   } catch (error) {
     console.error('Error deleting credit tier:', error);
     return res.status(500).json({ message: 'Error deleting credit tier' });
+  }
+};
+
+// Follower sync status for the superadmin "Sync followers now" button: whether a run is in
+// progress and how the last one (cron or manual) went.
+export const getFollowerSyncStatusHandler = async (_req: Request, res: Response) => {
+  try {
+    return res.status(200).json(await getFollowerSyncStatus());
+  } catch (error) {
+    console.error('Error getting follower sync status:', error);
+    return res.status(500).json({ message: 'Error getting follower sync status' });
+  }
+};
+
+// Starts the same follower sync the 04:00 cron runs. It can take minutes for many creators,
+// so it runs in the background and the button polls the status endpoint.
+export const triggerFollowerSyncHandler = async (req: Request, res: Response) => {
+  try {
+    const { running } = await getFollowerSyncStatus();
+    if (running) return res.status(409).json({ message: 'A follower sync is already running.' });
+
+    // Not awaited: the run continues after this response.
+    runFollowerSyncWithLock('manual', req.userId)
+      .then((run) => run && console.log('[FollowerSync] Manual run completed:', run))
+      .catch((error) => console.error('[FollowerSync] Manual run failed:', error?.message));
+
+    return res.status(202).json({ message: 'Follower sync started.' });
+  } catch (error) {
+    console.error('Error starting follower sync:', error);
+    return res.status(500).json({ message: 'Error starting follower sync' });
   }
 };
