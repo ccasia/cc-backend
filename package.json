@@ -2,7 +2,7 @@
   "name": "cc_backend",
   "version": "1.0.0",
   "description": "Backend structure for Cult Creative projects to handle APIs for social media platform.",
-  "author": "Nexea developer team",
+  "author": "Cult Creative",
   "license": "MIT",
   "scripts": {
     "start": "node dist/src/server.js",
