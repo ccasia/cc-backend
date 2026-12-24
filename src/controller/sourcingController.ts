@@ -109,6 +109,7 @@ export const getSourcingCreatorDetailController = async (req: Request, res: Resp
   }
 
   const username = String(req.params.username || '').trim();
+
   if (!username) return res.status(400).json({ message: 'username is required' });
 
   try {
@@ -121,7 +122,6 @@ export const getSourcingCreatorDetailController = async (req: Request, res: Resp
 };
 
 // ─── Shortlists ───────────────────────────────────────────────────────────────
-
 export const getSourcingListsController = async (req: Request, res: Response) => {
   const userId = req.userId;
   if (!userId) return res.status(401).json({ message: 'Unauthorized' });
@@ -285,10 +285,7 @@ export const getSourcingConversationMessagesController = async (req: Request, re
   if (!conversationId) return res.status(400).json({ message: 'conversationId is required' });
 
   try {
-    const data = await getSourcingConversationMessages(
-      conversationId,
-      (req.query.after as string) || undefined,
-    );
+    const data = await getSourcingConversationMessages(conversationId, (req.query.after as string) || undefined);
     return res.status(200).json(data);
   } catch (error) {
     return handleError(res, error, 'Error fetching conversation messages:');
