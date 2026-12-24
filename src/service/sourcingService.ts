@@ -47,8 +47,40 @@ interface MetaMediaItem {
   comments?: number;
   views?: number | null;
   shares?: number;
+  insights?: { data?: Array<{ name?: string; total_value?: { value?: number } }> };
   [key: string]: unknown;
 }
+
+/**
+ * Live media items carry metrics as insights.data[] entries; mock items (and
+ * any legacy payloads) carry flat likes/comments/views/shares. Flatten the
+ * insights shape so compute, storage, and the frontend read one shape.
+ */
+const normalizeMediaItem = (item: MetaMediaItem): MetaMediaItem => {
+  if (!item?.insights?.data?.length) return item;
+  const flat: Record<string, number> = {};
+  for (const entry of item.insights.data) {
+    const value = entry?.total_value?.value;
+    if (entry?.name && typeof value === 'number' && Number.isFinite(value)) {
+      flat[entry.name] = value;
+    }
+  }
+  const { insights, ...rest } = item;
+  return { ...rest, ...flat };
+};
+
+/** Normalize both media edges in place on a Discovery payload. */
+export const normalizeCreatorMedia = (creator: MetaCreatorResult): MetaCreatorResult => {
+  for (const edge of ['recent_media', 'branded_content_media'] as const) {
+    const raw = creator[edge] as { data?: MetaMediaItem[] } | MetaMediaItem[] | undefined;
+    if (Array.isArray(raw)) {
+      creator[edge] = raw.map(normalizeMediaItem);
+    } else if (raw?.data) {
+      raw.data = raw.data.map(normalizeMediaItem);
+    }
+  }
+  return creator;
+};
 
 const followersFromInsights = (creator: MetaCreatorResult): number | null => {
   const metric = creator.insights?.data?.find((entry) => entry?.name === 'total_followers');
@@ -187,8 +219,11 @@ export const searchSourcingCreators = async (filters: CreatorSearchFilters) => {
 
 export const getSourcingCreatorDetail = async (username: string) => {
   const response = await getMarketplaceCreatorDetail(username);
+
   const creator: MetaCreatorResult | undefined = Array.isArray(response?.data) ? response.data[0] : undefined;
   if (!creator) return null;
+
+  normalizeCreatorMedia(creator);
 
   const local = await upsertSourcedCreator(creator);
 

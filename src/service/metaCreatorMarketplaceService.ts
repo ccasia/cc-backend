@@ -120,6 +120,7 @@ const graphUrl = (path: string) => {
 
 const graphGet = async (path: string, params: Record<string, unknown>) => {
   const { pageAccessToken } = loadMetaCreatorMarketplaceConfig();
+
   try {
     const response = await axios.get(graphUrl(path), {
       params: { ...params, access_token: pageAccessToken },
@@ -145,8 +146,7 @@ const graphPost = async (path: string, body: Record<string, unknown>) => {
   }
 };
 
-const jsonList = (values?: string[]) =>
-  values && values.length ? JSON.stringify(values) : undefined;
+const jsonList = (values?: string[]) => (values && values.length ? JSON.stringify(values) : undefined);
 
 // ─── Creator Discovery API ────────────────────────────────────────────────────
 
@@ -172,6 +172,15 @@ const SEARCH_FIELDS = [
 /**
  * Detail fields require `username` in the call. Media edges and heavier
  * insights only come back for a single-creator lookup.
+ *
+ * `has_brand_partnership_experience`, `past_brand_partnership_partners`, and
+ * `branded_content_media` are intentionally absent: combining them with the
+ * profile + recent_media set trips Meta's payload ceiling (error code 1,
+ * "reduce the amount of data") and kills the whole lookup. They are fetched
+ * in a second, best-effort call in getMarketplaceCreatorDetail.
+ *
+ * Media metrics must be requested as insights.metrics(...) — flat
+ * likes/comments/views/shares subfields return nothing on the live API.
  */
 const DETAIL_FIELDS = [
   'id',
@@ -188,13 +197,18 @@ const DETAIL_FIELDS = [
   'badges',
   'category',
   'messaging_id',
-  'has_brand_partnership_experience',
-  'past_brand_partnership_partners',
   'is_brand_following_creator',
   'is_creator_following_brand',
   'insights.metrics(total_followers)',
-  'recent_media.limit(12){id,media_type,product_type,permalink,thumbnail_url,creation_time,caption,likes,comments,views,shares}',
-  'branded_content_media.limit(12){id,media_type,product_type,permalink,thumbnail_url,creation_time,caption,tagged_brand,likes,comments,views,shares}',
+  'recent_media.limit(10){id,media_type,product_type,permalink,thumbnail_url,creation_time,caption,insights.metrics(likes,comments,views,shares)}',
+].join(',');
+
+/** Second-call fields: partnership history + branded content (see note above). */
+const DETAIL_ENRICHMENT_FIELDS = [
+  'id',
+  'has_brand_partnership_experience',
+  'past_brand_partnership_partners',
+  'branded_content_media.limit(6){id,media_type,product_type,permalink,thumbnail_url,creation_time,caption,tagged_brand,insights.metrics(likes,comments,views,shares)}',
 ].join(',');
 
 export const searchMarketplaceCreators = async (filters: CreatorSearchFilters) => {
@@ -238,10 +252,41 @@ export const getMarketplaceCreatorDetail = async (username: string) => {
   if (isSourcingToolMockMode()) return mockCreatorDetail(username);
 
   const { igUserId } = loadMetaCreatorMarketplaceConfig();
-  return graphGet(`${igUserId}/creator_marketplace_creators`, {
+
+  const response = await graphGet(`${igUserId}/creator_marketplace_creators`, {
     username,
     fields: DETAIL_FIELDS,
   });
+
+  // Best-effort enrichment: partnership history + branded content cannot ride
+  // the main call (Meta's payload ceiling, error code 1) and intermittently
+  // fail even alone, so they must never sink the lookup.
+  const creator = Array.isArray(response?.data) ? response.data[0] : undefined;
+  if (creator) {
+    try {
+      const enrichment = await graphGet(`${igUserId}/creator_marketplace_creators`, {
+        username,
+        fields: DETAIL_ENRICHMENT_FIELDS,
+      });
+      const enriched = Array.isArray(enrichment?.data) ? enrichment.data[0] : undefined;
+      if (enriched?.has_brand_partnership_experience != null) {
+        creator.has_brand_partnership_experience = enriched.has_brand_partnership_experience;
+      }
+      if (enriched?.past_brand_partnership_partners) {
+        creator.past_brand_partnership_partners = enriched.past_brand_partnership_partners;
+      }
+      if (enriched?.branded_content_media) {
+        creator.branded_content_media = enriched.branded_content_media;
+      }
+    } catch (error) {
+      console.warn(
+        `[sourcing] partnership/branded-content enrichment unavailable for ${username}:`,
+        error instanceof MetaApiError ? error.message : error,
+      );
+    }
+  }
+
+  return response;
 };
 
 // ─── Creator Messaging API ────────────────────────────────────────────────────
@@ -251,10 +296,7 @@ export interface PartnershipMessagePayload {
   attachment?: { type: 'image' | 'audio' | 'video' | 'file'; url: string };
 }
 
-export const sendPartnershipMessage = async (
-  messagingId: string,
-  payload: PartnershipMessagePayload,
-) => {
+export const sendPartnershipMessage = async (messagingId: string, payload: PartnershipMessagePayload) => {
   if (isSourcingToolMockMode()) return mockSendMessage(messagingId, payload);
 
   const { pageId } = loadMetaCreatorMarketplaceConfig();
