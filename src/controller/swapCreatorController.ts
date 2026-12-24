@@ -51,6 +51,37 @@ async function loadSwapUsers(
   return { guestUser, platformUser };
 }
 
+async function logLinkInCampaigns(
+  tx: Prisma.TransactionClient,
+  { guestUser, platformUser }: SwapUsers,
+  campaignIds: string[],
+  adminId: string | undefined,
+) {
+  const guestName = guestUser.name?.trim() || 'Non-platform creator';
+  const platformName = platformUser.name?.trim() || 'a platform creator';
+  const guestLink =
+    guestUser.creator?.profileLink ||
+    guestUser.creator?.instagramProfileLink ||
+    guestUser.creator?.tiktokProfileLink ||
+    null;
+  await tx.campaignLog.createMany({
+    data: campaignIds.map((campaignId) => ({
+      campaignId,
+      adminId: adminId ?? null,
+      message: `Linked non-platform creator ${guestName} to ${platformName}`,
+      metadata: {
+        action: 'link_creator',
+        guestUserId: guestUser.id,
+        guestName,
+        guestProfileLink: guestLink,
+        platformUserId: platformUser.id,
+        platformName,
+        platformEmail: platformUser.email,
+      },
+    })),
+  });
+}
+
 const CREATOR_METRIC_FIELDS = [
   'manualFollowerCount',
   'manualInstagramFollowerCount',
@@ -492,11 +523,20 @@ async function deleteGuestIfOrphaned(
     where: { userId: guestUserId },
   });
 
+  const xpRows = await tx.xpTransaction.count({
+    where: { userId: guestUserId },
+  });
+
   console.log(
     `[SWAP] Guest user other relationships: ${otherShortlists} shortlists, ${otherPitches} pitches, ${otherSubmissions} submissions`,
   );
 
   // 11. If guest user has no other relationships, delete guest user and creator
+  if (xpRows > 0) {
+    console.log(`[SWAP] Guest user has ${xpRows} XP row(s), which can't be deleted; keeping user record`);
+    return false;
+  }
+
   if (otherShortlists === 0 && otherPitches === 0 && otherSubmissions === 0) {
     console.log(`[SWAP] Guest user has no other relationships, deleting...`);
 
@@ -508,10 +548,6 @@ async function deleteGuestIfOrphaned(
       where: { userId: guestUserId },
     });
     console.log(`[SWAP] Deleted ${deletedNotifications.count} notification(s)`);
-
-    await tx.xpTransaction.deleteMany({
-      where: { userId: guestUserId },
-    });
 
     // Delete guest creator (foreign key constraint)
     await tx.creator.delete({
@@ -601,10 +637,16 @@ export const swapGuestWithPlatformCreator = async (req: Request, res: Response) 
       await copyGuestMetrics(tx, users);
       const transferData = await swapGuestInCampaign(tx, users, campaignId);
       const guestDeleted = await deleteGuestIfOrphaned(tx, guestUserId, platformUserId);
+      await logLinkInCampaigns(tx, users, [campaignId], adminId);
+      const platformPitch = await tx.pitch.findFirst({
+        where: { userId: platformUserId, campaignId },
+        select: { id: true },
+      });
 
       return {
         guestUserId,
         platformUserId,
+        platformPitchId: platformPitch?.id ?? null,
         transferredData: transferData,
         guestDeleted,
       };
@@ -694,6 +736,7 @@ export const linkGuestAcrossCampaigns = async (req: Request, res: Response) => {
           await swapGuestInCampaign(tx, users, campaignId, false);
         }
         const guestDeleted = await deleteGuestIfOrphaned(tx, guestUserId, platformUserId);
+        await logLinkInCampaigns(tx, users, campaignIds, adminId);
         return { guestUserId, platformUserId, campaignIds, guestDeleted };
       },
       { timeout: 60_000 },
@@ -741,13 +784,18 @@ export const cleanupOrphanedGuestUsers = async (req: Request, res: Response) => 
         shortlisted: true,
         pitch: true,
         submission: true,
+        _count: { select: { xpTransactions: true } },
       },
     });
 
     console.log(`[CLEANUP] Found ${guestUsers.length} guest users`);
 
     const orphanedGuests = guestUsers.filter(
-      (user) => user.shortlisted.length === 0 && user.pitch.length === 0 && user.submission.length === 0,
+      (user) =>
+        user.shortlisted.length === 0 &&
+        user.pitch.length === 0 &&
+        user.submission.length === 0 &&
+        user._count.xpTransactions === 0,
     );
 
     console.log(`[CLEANUP] Found ${orphanedGuests.length} orphaned guest users`);
@@ -766,9 +814,6 @@ export const cleanupOrphanedGuestUsers = async (req: Request, res: Response) => 
       for (const guest of orphanedGuests) {
         try {
           await tx.userNotification.deleteMany({
-            where: { userId: guest.id },
-          });
-          await tx.xpTransaction.deleteMany({
             where: { userId: guest.id },
           });
 

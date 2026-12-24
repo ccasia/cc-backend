@@ -25,6 +25,7 @@ import {
 import { getIo } from '../config/socket';
 import { onSubmissionSubmitted } from '@/src/modules/gamification';
 import { prisma } from '@/src/prisma/prisma';
+import { emitReviewNudge } from '@modules/submission-review/submission-review.room';
 import { convertHeicToJpeg } from '@helper/heicToJpeg';
 
 Ffmpeg.setFfmpegPath(ffmpegPath.path);
@@ -720,6 +721,7 @@ const checkCurrentSubmission = async (submissionId: string) => {
                 .emit('v4:content:processed', {
                   ...processedPayload,
                 });
+              emitReviewNudge(processedPayload.submissionId, 'v4:content:processed');
 
               if (!content.isV4 && submission.submissionVersion !== 'v4') {
                 getIo().to(submission.campaignId).emit('v2:content:processed', processedPayload);

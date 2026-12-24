@@ -14,13 +14,14 @@ import {
   assignCreditTier,
 } from '@services/guestProfileExtraction/pendingPitchMetrics';
 import { withScrapedEvidence } from '@services/guestProfileExtraction/selectedPostStats';
-import { resolveLiveRowTier } from '@services/creditTierService';
+import { inferCreatorPlatform, resolveLiveRowTier } from '@services/creditTierService';
 import { PitchStatus, SocialPlatform } from '@prisma/client';
 import dayjs from 'dayjs';
 
 import { saveNotification } from './notificationController';
 import { notificationPitchForClientReview } from '@helper/notification';
 import { campaignHasClient } from '@utils/campaignFlow';
+import { isCSLUser, isSuperadminUser } from '@utils/briefRoles';
 import {
   CREATOR_CAMPAIGN_MEMBERSHIP_UPDATED_EVENT,
   createCreatorCampaignMembershipUpdatedPayload,
@@ -82,15 +83,22 @@ const approvalShortlistTierData = async (
     followerCount: string | null;
     campaign: { isCreditTier: boolean };
   },
-  existingShortlist: { creditTierId: string | null } | null,
+  existingShortlist: { creditTierId: string | null; selectedPlatform?: SocialPlatform | null } | null,
 ) => {
-  const keepPlatform = pitch.selectedPlatform ? { selectedPlatform: pitch.selectedPlatform } : {};
+  const platform =
+    pitch.selectedPlatform ??
+    existingShortlist?.selectedPlatform ??
+    (await inferCreatorPlatform(pitch.userId).catch(() => null));
+  const keepPlatform = platform ? { selectedPlatform: platform } : {};
   if (!pitch.campaign.isCreditTier || existingShortlist?.creditTierId) return keepPlatform;
 
   try {
-    const { platform, followerCount, tier } = await resolveLiveRowTier(pitch.userId, pitch);
-    return {
+    const { followerCount, tier } = await resolveLiveRowTier(pitch.userId, {
+      ...pitch,
       selectedPlatform: platform,
+    });
+    return {
+      ...keepPlatform,
       ...(followerCount > 0 && { followerCount }),
       ...(tier && { creditTierId: tier.id, creditPerVideo: tier.creditsPerVideo }),
     };
@@ -152,12 +160,33 @@ export const normalizePitchStatusForV4 = (pitch: any): string | null => {
   return legacyStatusMap[originalStatus] || originalStatus;
 };
 
+const CLIENT_DECISION_DENIED = "Only superadmins and CS leads can decide on the client's behalf.";
+
+const canDecideForClient = async (userId: string | undefined) => {
+  if (!userId) return false;
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { role: true, admin: { select: { mode: true, role: { select: { name: true } } } } },
+  });
+  return isSuperadminUser(user) || isCSLUser(user);
+};
+
 export const approvePitchByAdmin = async (req: Request, res: Response) => {
   const { pitchId } = req.params;
-  const { adminComments, action } = req.body;
+  const { adminComments, action, selectedPlatform } = req.body;
   const adminId = req.userId;
 
   if (!adminId) return res.status(401).json({ message: 'Unauthorized' });
+
+  if (
+    selectedPlatform !== undefined &&
+    selectedPlatform !== 'instagram' &&
+    selectedPlatform !== 'tiktok' &&
+    selectedPlatform !== 'threads'
+  ) {
+    return res.status(400).json({ message: 'selectedPlatform must be instagram, tiktok or threads' });
+  }
+  const chosenPlatform: SocialPlatform | undefined = selectedPlatform;
 
   try {
     console.log(`Admin ${adminId} approving pitch ${pitchId} with comments: ${adminComments}`);
@@ -187,9 +216,13 @@ export const approvePitchByAdmin = async (req: Request, res: Response) => {
       return res.status(404).json({ message: 'Pitch not found' });
     }
 
-    // Check if pitch is in correct status - allow admin to approve from PENDING_REVIEW or MAYBE
-    if (pitch.status !== 'PENDING_REVIEW' && pitch.status !== 'MAYBE' && pitch.status !== 'INVITED') {
+    const isClientReview = pitch.status === 'SENT_TO_CLIENT';
+    const approvable = pitch.status === 'PENDING_REVIEW' || pitch.status === 'MAYBE' || pitch.status === 'INVITED';
+    if (!approvable && !(isClientReview && action === 'approve')) {
       return res.status(400).json({ message: 'Pitch is not in correct status for admin approval' });
+    }
+    if (isClientReview && !(await canDecideForClient(req.userId))) {
+      return res.status(403).json({ message: CLIENT_DECISION_DENIED });
     }
 
     const isV4Campaign = pitch.campaign.submissionVersion === 'v4';
@@ -225,6 +258,7 @@ export const approvePitchByAdmin = async (req: Request, res: Response) => {
 
     const updateData: {
       status: 'SENT_TO_CLIENT' | 'APPROVED';
+      selectedPlatform?: SocialPlatform;
       approvedByAdminId: string;
       adminComments?: string;
       adminCommentedBy?: string;
@@ -232,6 +266,7 @@ export const approvePitchByAdmin = async (req: Request, res: Response) => {
     } = {
       status: newStatus,
       approvedByAdminId: adminId,
+      ...(chosenPlatform && { selectedPlatform: chosenPlatform }),
     };
 
     if (skipClientReview) {
@@ -271,7 +306,10 @@ export const approvePitchByAdmin = async (req: Request, res: Response) => {
       });
 
       // No client review: the tier is saved now, from the live data the row showed
-      const tierData = await approvalShortlistTierData(pitch, existingShortlist);
+      const tierData = await approvalShortlistTierData(
+        { ...pitch, selectedPlatform: chosenPlatform ?? pitch.selectedPlatform },
+        existingShortlist,
+      );
 
       if (existingShortlist) {
         await prisma.shortListedCreator.update({
@@ -500,7 +538,7 @@ export const approvePitchByAdmin = async (req: Request, res: Response) => {
       // Log campaign activity for admin pitch approval
       await prisma.campaignLog.create({
         data: {
-          message: `${pitch.user.name || 'Creator'}'s pitch has been approved`,
+          message: `${pitch.user.name || 'Creator'}'s pitch has been approved${isClientReview ? " on the client's behalf" : ''}`,
           adminId: adminId,
           campaignId: pitch.campaignId,
         },
@@ -553,9 +591,11 @@ export const rejectPitchByAdmin = async (req: Request, res: Response) => {
       return res.status(404).json({ message: 'Pitch not found' });
     }
 
-    // Check if pitch is in correct status - allow admin to reject from PENDING_REVIEW or MAYBE
-    if (pitch.status !== 'PENDING_REVIEW' && pitch.status !== 'MAYBE') {
+    if (pitch.status !== 'PENDING_REVIEW' && pitch.status !== 'MAYBE' && pitch.status !== 'SENT_TO_CLIENT') {
       return res.status(400).json({ message: 'Pitch is not in correct status for admin rejection' });
+    }
+    if (pitch.status === 'SENT_TO_CLIENT' && !(await canDecideForClient(adminId))) {
+      return res.status(403).json({ message: CLIENT_DECISION_DENIED });
     }
 
     // Update pitch status to rejected

@@ -39,12 +39,15 @@ import passport from 'passport';
 import crypto from 'crypto';
 
 import { prisma } from './prisma/prisma';
+import { emitReviewNudge, reviewRoom } from '@modules/submission-review/submission-review.room';
+import { authorizeReviewSocket } from '@modules/submission-review/submission-review.service';
 import { xeroWebhookQueue } from '@utils/queue';
 import { isPrimaryInstance } from '@utils/instance';
 
 import { users } from '@utils/activeUsers';
 import { mobileRouter } from '@routes/mobile';
-import { canAccessCampaignNotes, notesRoom } from '@modules/creator-note/creator-note.service';
+import { allNotesRooms, getNoteRole, notesRoomFor } from '@modules/creator-note/creator-note.service';
+import { startMasterlistLive } from '@modules/masterlist-live';
 
 import jwt from 'jsonwebtoken';
 import { QueueEvents } from 'bullmq';
@@ -279,6 +282,18 @@ export const queue = new Map();
 io.use(async (socket: Socket, next) => {
   try {
     const token = socket.handshake.auth?.token as string | undefined;
+    const reviewToken = socket.handshake.auth?.reviewToken as string | undefined;
+
+    // Public review-link page: anonymous, scoped to one submission's room (joined on connection).
+    // Deliberately no userId, so it gets no per-user rooms.
+    if (!token && typeof reviewToken === 'string' && reviewToken) {
+      try {
+        socket.data.reviewSubmissionId = await authorizeReviewSocket(reviewToken, socket.handshake.headers.cookie);
+        return next();
+      } catch {
+        return next(new Error('REVIEW_LINK_INVALID'));
+      }
+    }
 
     if (!token) {
       // Web clients use cookie sessions, which sessionMiddleware loads onto the
@@ -333,6 +348,15 @@ io.on('connection', (socket) => {
   // User rooms use the id verified by the auth middleware above, never the id a client sends,
   // so a socket can't subscribe to another user's notifications or chat events.
   const verifiedUserId = socket.data.userId as string | undefined;
+
+  const reviewSubmissionId = socket.data.reviewSubmissionId as string | undefined;
+  if (reviewSubmissionId) {
+    // Review-link sockets are anonymous outsiders who only listen for nudges in their one
+    // submission's room. Register no handlers for them, so they can't join campaign, thread
+    // or upload rooms (those carry full comments, messages and statuses) or send anything.
+    socket.join(reviewRoom(reviewSubmissionId));
+    return;
+  }
   if (verifiedUserId) socket.join(verifiedUserId);
 
   socket.on('register', () => {
@@ -365,14 +389,18 @@ io.on('connection', (socket) => {
     if (!userId || typeof campaignId !== 'string' || !campaignId) return;
 
     try {
-      if (await canAccessCampaignNotes(userId, campaignId)) socket.join(notesRoom(campaignId));
+      // Admins and clients get separate rooms, so internal notes never reach a client.
+      const role = await getNoteRole(userId, campaignId);
+      if (role) socket.join(notesRoomFor(campaignId, role));
     } catch (error) {
       console.error('Error joining creator notes room:', error);
     }
   });
 
   socket.on('leave-campaign-notes', (campaignId: string) => {
-    if (typeof campaignId === 'string' && campaignId) socket.leave(notesRoom(campaignId));
+    if (typeof campaignId === 'string' && campaignId) {
+      allNotesRooms(campaignId).forEach((room) => socket.leave(room));
+    }
   });
 
   socket.on('cancel-processing', (data) => {
@@ -472,6 +500,9 @@ app.post('/video', (req: Request, res: Response) => {
 
 // Every API copy would receive these queue events, so only the primary copy relays them.
 // The Redis adapter still delivers its emits to sockets connected to any copy.
+// Live Master List: relays the database's 'masterlist_changed' notices to campaign rooms.
+startMasterlistLive();
+
 if (isPrimaryInstance) {
   const queueEvents = new QueueEvents('compression-queue', { connection: connection });
 
@@ -519,6 +550,7 @@ if (isPrimaryInstance) {
         creatorId,
       });
     }
+    emitReviewNudge(submissionId, 'v4:content:processed');
   });
 }
 

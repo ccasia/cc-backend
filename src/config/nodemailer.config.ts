@@ -442,6 +442,61 @@ export const mobileCreatorVerificationEmail = (email: string, code: string) => {
   });
 };
 
+// Review links: proves the reviewer owns the email they gave before they can comment or decide.
+// Deliberately names no campaign: anyone can type any address into a link.
+export const reviewLinkVerificationEmail = (email: string, code: string) => {
+  return transport.sendMail({
+    from: user,
+    to: email,
+    subject: `${code} is your Cult Creative review code`,
+    html: `
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Review code</title>
+  </head>
+  <body style="margin:0; padding:0; background-color:#f4f4f4; font-family:Arial, Helvetica, sans-serif;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#f4f4f4;">
+      <tr>
+        <td align="center" style="padding:40px 16px;">
+          <table role="presentation" width="360" cellspacing="0" cellpadding="0" border="0" style="max-width:360px; width:100%; background-color:#ffffff; border-radius:14px;">
+            <tr>
+              <td style="padding:32px 28px 28px; text-align:center;">
+                <p style="margin:0 0 28px; font-size:15px; font-weight:700; letter-spacing:0.5px; color:#111111;">Cult Creative</p>
+
+                <p style="margin:0 0 18px; font-size:14px; color:#666666;">Enter this code to confirm your email and leave feedback on the content you were sent</p>
+
+                <div style="margin:0 0 18px; padding:18px 0; background-color:#f6f6f6; border-radius:10px;">
+                  <span style="font-size:34px; font-weight:700; letter-spacing:10px; color:#111111; font-family:'Courier New', Courier, monospace; padding-left:10px;">${code}</span>
+                </div>
+
+                <p style="margin:0 0 28px; font-size:13px; color:#999999;">This code expires in 10 minutes.</p>
+
+                <hr style="border:none; border-top:1px solid #eeeeee; margin:0 0 20px;" />
+
+                <p style="margin:0; font-size:12px; line-height:18px; color:#999999;">If you didn't request this, you can safely ignore this email.</p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:0 28px 28px; text-align:center;">
+                <p style="margin:0; font-size:11px; line-height:16px; color:#aaaaaa;">
+                  202001018157 (1374477-W) &middot; ${new Date().getFullYear()} &copy; Cult Creative<br />
+                  Need help? <a href="mailto:hello@cultcreative.asia" style="color:#0874dc; text-decoration:none;">hello@cultcreative.asia</a>
+                </p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>
+    `,
+  });
+};
+
 export const clientVerificationEmail = (email: string, confirmationToken: string) => {
   transport
     .sendMail({

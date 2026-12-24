@@ -48,6 +48,7 @@ import { findPostsWithStoredMetrics, storedMetricKey } from '@services/storedPos
 import { currentPostingDate } from '@utils/platformPublishedAt';
 import { getIo } from '../config/socket';
 import { prisma } from '@/src/prisma/prisma';
+import { emitReviewNudge } from '@modules/submission-review/submission-review.room';
 
 Ffmpeg.setFfmpegPath(FfmpegPath.path);
 // Ffmpeg.setFfmpegPath(FfmpegProbe.path);
@@ -82,6 +83,7 @@ const emitAgreementSubmissionUpdated = ({
     action,
     updatedAt: new Date().toISOString(),
   });
+  emitReviewNudge(submissionId, 'v4:submission:updated', { newStatus });
 };
 
 const emitV2PostingUpdated = ({

@@ -1,3 +1,8 @@
+import type { CreatorNoteThread } from '@prisma/client';
+
+/** How a user takes part in a campaign's notes: admins read both threads, clients only theirs. */
+export type NoteRole = 'admin' | 'client';
+
 export interface NoteUser {
   id: string;
   name: string | null;
@@ -9,6 +14,7 @@ export interface NoteDto {
   campaignId: string;
   creatorId: string;
   text: string;
+  thread: CreatorNoteThread;
   mentions: string[];
   isPinned: boolean;
   pinnedAt: Date | null;

@@ -12145,11 +12145,15 @@ export const assignUGCCreditsV3 = async (req: Request, res: Response) => {
 
 // 3.1 Shortlisting Non-Platform (Guest) Creators
 export const shortlistGuestCreators = async (req: Request, res: Response) => {
-  const { campaignId, guestCreators } = req.body;
+  const { campaignId, guestCreators, action } = req.body;
   const adminId = req.userId;
 
   if (!campaignId || !Array.isArray(guestCreators) || guestCreators.length === 0) {
     return res.status(400).json({ message: 'Campaign ID and a list of guest creators are required.' });
+  }
+
+  if (action !== undefined && action !== 'approve' && action !== 'send_to_client') {
+    return res.status(400).json({ message: 'action must be approve or send_to_client' });
   }
 
   const batchLimit = maxProfilesPerBatch();
@@ -12171,7 +12175,7 @@ export const shortlistGuestCreators = async (req: Request, res: Response) => {
   // is the separate manual mode.
   const isAutomaticBatch = isAutomaticGuestBatch(guestCreators);
 
-  const requestHash = hashCreateRequest(campaignId, guestCreators);
+  const requestHash = hashCreateRequest(campaignId, guestCreators, action);
   // A caller that sends no key still gets replay safety, because the same body
   // always derives the same key.
   const idempotencyKey = (req.header('Idempotency-Key') || '').trim() || `derived:${requestHash.slice(0, 32)}`;
@@ -12228,6 +12232,11 @@ export const shortlistGuestCreators = async (req: Request, res: Response) => {
     // Guest/NPC creators only need client review when the campaign actually has a client
     // attached — a v4 campaign with no client has admin approval as final, same as shortlistCreatorV3.
     const hasClient = campaignHasClient(campaign);
+
+    if (action === 'send_to_client' && !hasClient) {
+      return res.status(400).json({ message: 'Cannot send to client: campaign has no client attached' });
+    }
+    const sendToClient = isV4Campaign && hasClient && action !== 'approve';
 
     const createdCreators: { id: string }[] = [];
     const shortlistEvents = await prisma.$transaction(async (tx) => {
@@ -12297,7 +12306,7 @@ export const shortlistGuestCreators = async (req: Request, res: Response) => {
           continue; // Skip and move to the next guest
         }
 
-        if (!isV4Campaign || !hasClient) {
+        if (!sendToClient) {
           events.push({ userId, campaignId });
         }
 
@@ -12315,9 +12324,7 @@ export const shortlistGuestCreators = async (req: Request, res: Response) => {
         };
 
         if (!existingPitch) {
-          // Only route to client review when the campaign actually has a client attached.
-          // Without one, admin shortlisting is always a direct final approval.
-          const pitchStatus = isV4Campaign && hasClient ? 'SENT_TO_CLIENT' : 'APPROVED';
+          const pitchStatus = sendToClient ? 'SENT_TO_CLIENT' : 'APPROVED';
 
           const pitch = await tx.pitch.create({
             data: {
@@ -12362,7 +12369,7 @@ export const shortlistGuestCreators = async (req: Request, res: Response) => {
             });
           }
 
-          if (isV4Campaign && !hasClient) {
+          if (isV4Campaign && !sendToClient) {
             await ensureApprovedCreatorCampaignSetup(tx, pitch.id);
           }
         } else {
@@ -12513,7 +12520,7 @@ export const shortlistGuestCreators = async (req: Request, res: Response) => {
           status: 'COMPLETED',
           responseStatus: 200,
           responseBody: {
-            message: `Guest creators successfully ${isV4Campaign ? 'shortlisted' : 'approved'}.`,
+            message: `Guest creators successfully ${sendToClient ? 'shortlisted' : 'approved'}.`,
             createdCreators,
             isV4Campaign,
             // Spelled out field by field because this lands in a JSON column.
@@ -12563,12 +12570,12 @@ export const shortlistGuestCreators = async (req: Request, res: Response) => {
       }
     }
 
-    const statusText = isV4Campaign ? 'sent to client for review' : 'approved and added';
+    const statusText = sendToClient ? 'sent to client for review' : 'approved and added';
     const adminLogMessage = `Shortlisted ${guestCreators.length} guest creator(s) for Campaign "${campaign.name}" - ${statusText}`;
     logAdminChange(adminLogMessage, adminId, req);
 
     return res.status(200).json({
-      message: `Guest creators successfully ${isV4Campaign ? 'shortlisted' : 'approved'}.`,
+      message: `Guest creators successfully ${sendToClient ? 'shortlisted' : 'approved'}.`,
       createdCreators,
       isV4Campaign,
       rejected: validated.rejected,

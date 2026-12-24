@@ -35,6 +35,12 @@ import {
   sendVideoFeedbackToCreator,
   sendVideoFeedbackToClient,
 } from '../controller/submissionV4Controller';
+import {
+  revokeReviewLinks,
+  getReviewLinkSettings,
+  updateReviewLinkSettings,
+  createSubmissionReviewLink,
+} from '@modules/submission-review/submission-review.link.controller';
 
 import { authenticate } from '../middleware/authenticate';
 import { isAdmin } from '../middleware/onlySuperadmin';
@@ -120,5 +126,11 @@ router.patch('/comments/:commentId/visibility', isAdmin, toggleCreatorVisibility
 // Comment-based feedback actions
 router.post('/submission/:submissionId/send-to-creator', isAdmin, sendVideoFeedbackToCreator);
 router.post('/submission/:submissionId/send-to-client', isAdmin, sendVideoFeedbackToClient);
+
+// Login-free client review link (public side lives in modules/submission-review)
+router.post('/submission/:submissionId/review-link', isAdmin, createSubmissionReviewLink);
+router.get('/campaign/:campaignId/review-link-settings', isAdmin, getReviewLinkSettings);
+router.patch('/campaign/:campaignId/review-link-settings', isAdmin, updateReviewLinkSettings);
+router.delete('/campaign/:campaignId/review-links', isAdmin, revokeReviewLinks);
 
 export default router;

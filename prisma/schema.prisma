@@ -88,6 +88,8 @@ model User {
   rawFootage                        RawFootage[]
   releaseNotesCreated               ReleaseNote[]                      @relation("ReleaseNoteCreatedBy")
   appVersionPoliciesUpdated         AppVersionPolicy[]                 @relation("AppVersionPolicyUpdatedBy")
+  submissionReviewLinksCreated      SubmissionReviewLink[]             @relation("SubmissionReviewLinkCreatedBy")
+  submissionReviewer                SubmissionReviewer?                @relation("SubmissionReviewerUser")
   resetPasswordToken                ResetPasswordToken?
   seenMessages                      SeenMessage[]
   shortlisted                       ShortListedCreator[]
@@ -406,6 +408,8 @@ model TiktokVideo {
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
   tiktokUser      TiktokUser? @relation(fields: [tiktokUserId], references: [id])
+
+  @@index([tiktokUserId])
 }
 
 model InstagramUser {
@@ -454,6 +458,8 @@ model InstagramVideo {
   shortCode       String?
   view_count      Int?
   instagramUser   InstagramUser? @relation(fields: [instagramUserId], references: [id])
+
+  @@index([instagramUserId])
 }
 
 model MediaKit {
@@ -544,6 +550,8 @@ model Interest {
   rank    Int?
   userId  String
   creator Creator @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 model Finance {
@@ -780,6 +788,7 @@ model Campaign {
   shortlisted                   ShortListedCreator[]
   submission                    Submission[]
   submissionPostingUrls         SubmissionPostingUrl[]
+  submissionReviewSettings      SubmissionReviewSettings?
   thread                        Thread?
   uploadSessions                UploadSession[]
   video                         Video[]
@@ -788,7 +797,9 @@ model Campaign {
   sheetOptions                  CampaignSheetOption[]
   sheetValues                   CampaignSheetValue[]
   sheetApprovalLinks            SheetApprovalLink[]
-  featuredVideos                CampaignFeaturedVideo[]
+  campaignFields                CampaignField[]
+  campaignTableViews            CampaignTableView[]
+  featuredVideos               CampaignFeaturedVideo[]
   insightOcrResults             InsightOcrResult[]
 }
 
@@ -1055,6 +1066,8 @@ model CampaignLog {
   metadata   Json?
   admin      User?    @relation(fields: [adminId], references: [id])
   campaign   Campaign @relation(fields: [campaignId], references: [id])
+
+  @@index([campaignId, createdAt])
 }
 
 model AdminLog {
@@ -1209,6 +1222,7 @@ model UserNotification {
   user           User         @relation(fields: [userId], references: [id])
 
   @@unique([userId, notificationId])
+  @@index([notificationId])
 }
 
 model PushToken {
@@ -1271,8 +1285,10 @@ model Submission {
   videoOfTheMonth       VideoOfTheMonth?
   featuredVideos        CampaignFeaturedVideo[]
   insightOcrResults     InsightOcrResult[]
+  reviewLink            SubmissionReviewLink?
 
   @@unique([userId, campaignId, submissionTypeId, contentOrder])
+  @@index([campaignId])
 }
 
 model VideoOfTheMonth {
@@ -1453,6 +1469,8 @@ model Video {
   submission         Submission?         @relation(fields: [submissionId], references: [id])
   uploadSession      UploadSession?      @relation(fields: [uploadSessionId], references: [id])
   user               User?               @relation(fields: [userId], references: [id])
+
+  @@index([submissionId])
 }
 
 model RawFootage {
@@ -1547,6 +1565,8 @@ model Feedback {
   submissionComment   SubmissionComment? @relation(fields: [submissionCommentId], references: [id])
   submission          Submission         @relation(fields: [submissionId], references: [id], onDelete: Cascade)
   video               Video?             @relation(fields: [videoId], references: [id])
+
+  @@index([submissionId, createdAt])
 }
 
 model SubmissionComment {
@@ -1555,6 +1575,8 @@ model SubmissionComment {
   editedText         String?
   timestamp          String?
   editedTimestamp    String?
+  annotation         Json?
+  frameTimeMs        Int?
   submissionId       String
   videoId            String?
   userId             String
@@ -1625,6 +1647,8 @@ model Invoice {
   user             User?         @relation("CreatedBy", fields: [adminId], references: [id])
   campaign         Campaign      @relation(fields: [campaignId], references: [id])
   creator          Creator       @relation(fields: [creatorId], references: [userId])
+
+  @@index([campaignId])
 }
 
 model PaymentForm {
@@ -1846,6 +1870,60 @@ model PublicFeedback {
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   submission   Submission    @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+}
+
+/// Shareable, login-free link CS sends to client reviewers for one submission (Frame.io-style).
+/// Anyone with the URL can view; comments/approvals are allowed per the toggles below and only
+/// while the submission is SENT_TO_CLIENT. One per submission: copying again returns the same
+/// token; revoking and copying rotates it. Never expires.
+model SubmissionReviewLink {
+  id           String                   @id @default(cuid())
+  token        String                   @unique
+  submissionId String                   @unique
+  /// The campaign's settings, shared by all of its links
+  settingsId   String
+  createdById  String
+  revokedAt    DateTime?
+  createdAt    DateTime                 @default(now())
+  updatedAt    DateTime                 @updatedAt
+  submission   Submission               @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  settings     SubmissionReviewSettings @relation(fields: [settingsId], references: [id], onDelete: Cascade)
+  createdBy    User                     @relation("SubmissionReviewLinkCreatedBy", fields: [createdById], references: [id])
+  reviewers    SubmissionReviewer[]
+
+  @@index([settingsId])
+}
+
+/// Review link settings for one campaign, shared by all of its submissions' links: the same
+/// switches, one password (unlocking one link unlocks them all), and turning off cuts every link.
+model SubmissionReviewSettings {
+  id                  String                 @id @default(cuid())
+  campaignId          String                 @unique
+  allowComments       Boolean                @default(true)
+  allowApprovals      Boolean                @default(true)
+  /// Encrypted, so admins can see it (see src/modules/submission-review/submission-review.passphrase.ts). Null: no passphrase.
+  passphraseEncrypted String?
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+  campaign            Campaign               @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  links               SubmissionReviewLink[]
+}
+
+/// Someone acting through a review link, by the email they verified with a code. Each gets its
+/// own guest User (status guest, role client, placeholder email, no password) so comments and
+/// feedback have an author; it takes the name and picture of the platform account with that email.
+model SubmissionReviewer {
+  id         String               @id @default(cuid())
+  linkId     String
+  userId     String               @unique
+  name       String
+  email      String
+  createdAt  DateTime             @default(now())
+  lastSeenAt DateTime             @default(now())
+  link       SubmissionReviewLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  user       User                 @relation("SubmissionReviewerUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([linkId, email])
 }
 
 model ApprovalRequest {
@@ -3289,7 +3367,7 @@ model CampaignSheetOption {
   @@index([campaignId])
 }
 
-// The option picked for one creator in one sheet column. Deleting the option clears these.
+// One option picked for one creator in one sheet column (a creator can have several). Deleting the option clears these.
 model CampaignSheetValue {
   id          String              @id @default(cuid())
   campaignId  String
@@ -3301,7 +3379,7 @@ model CampaignSheetValue {
   campaign    Campaign            @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   option      CampaignSheetOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
 
-  @@unique([campaignId, userId, column])
+  @@unique([campaignId, userId, column, optionId])
   @@index([campaignId])
 }
 
@@ -3323,6 +3401,8 @@ model CreatorNote {
   guestAuthorName  String?
   guestAuthorEmail String?
   text             String
+  /// INTERNAL: admins only. CLIENT: the client's PICs and approval-link visitors write; admins can read.
+  thread           CreatorNoteThread @default(INTERNAL)
   mentions         String[]  @default([])
   isPinned         Boolean   @default(false)
   pinnedAt         DateTime?
@@ -3334,6 +3414,12 @@ model CreatorNote {
   author           User?     @relation("CreatorNoteAuthor", fields: [authorId], references: [id], onDelete: Cascade)
 
   @@index([campaignId, creatorId, createdAt])
+  @@index([campaignId, creatorId, thread, createdAt])
+}
+
+enum CreatorNoteThread {
+  INTERNAL
+  CLIENT
 }
 
 // A posted video an admin starred for the client's campaign overview. Either one post URL of a
@@ -3406,4 +3492,69 @@ model ArchetypeQuizPushLog {
   recipients Int?
   createdAt  DateTime  @default(now())
   sentAt     DateTime?
+}
+
+/// An admin-made column on a campaign's Master List Sheet, for details a campaign needs that the
+/// built-in columns don't cover. Archived, not deleted. (Angle and Recipe are built-in sheet
+/// columns: see CampaignSheetOption.)
+model CampaignField {
+  id          String               @id @default(cuid())
+  campaignId  String
+  name        String
+  type        CampaignFieldType
+  /// SELECT / MULTI_SELECT: { choices: [{ id, label, color }] }. CURRENCY: { currency }. Otherwise {}.
+  options     Json                 @default("{}")
+  createdById String?
+  archivedAt  DateTime?
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+  campaign    Campaign             @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  values      CampaignFieldValue[]
+
+  @@index([campaignId])
+}
+
+/// One creator's value in a CampaignField: a string, number, boolean or (MULTI_SELECT) a list of
+/// option ids, by field type. An empty cell has no row.
+model CampaignFieldValue {
+  id          String        @id @default(cuid())
+  fieldId     String
+  /// Copied from the field so a campaign's values load in one indexed query.
+  campaignId  String
+  /// The creator's User id.
+  creatorId   String
+  value       Json
+  updatedById String?
+  updatedAt   DateTime      @updatedAt
+  field       CampaignField @relation(fields: [fieldId], references: [id], onDelete: Cascade)
+
+  @@unique([fieldId, creatorId])
+  @@index([campaignId])
+}
+
+/// Per-campaign settings of one creator table, shared by every admin on the campaign.
+model CampaignTableView {
+  id           String   @id @default(cuid())
+  campaignId   String
+  /// Which table: "masterlist" for now.
+  tableKey     String
+  /// Columns the campaign's client doesn't see: "builtin:<sheet column key>" or "field:<CampaignField id>".
+  clientHidden String[] @default([])
+  updatedById  String?
+  updatedAt    DateTime @updatedAt
+  campaign     Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, tableKey])
+}
+
+enum CampaignFieldType {
+  TEXT
+  LONG_TEXT
+  NUMBER
+  CURRENCY
+  DATE
+  SELECT
+  MULTI_SELECT
+  CHECKBOX
+  URL
 }

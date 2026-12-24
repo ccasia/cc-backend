@@ -1,4 +1,4 @@
-import { PrismaClient, CreditTier } from '@prisma/client';
+import { Prisma, PrismaClient, CreditTier } from '@prisma/client';
 import { prisma } from '@/src/prisma/prisma';
 import { DEFAULT_AGREEMENT_PLATFORM, parsePositiveFollowerCount } from '@utils/agreementFollowerUtils';
 
@@ -9,6 +9,63 @@ interface FollowerData {
 }
 
 type PlatformType = 'instagram' | 'tiktok' | 'threads';
+
+const isPlatform = (value: unknown): value is PlatformType =>
+  value === 'instagram' || value === 'tiktok' || value === 'threads';
+
+const linkIs = (link: string | null | undefined, platform: PlatformType) => {
+  if (!link) return false;
+  if (platform === 'tiktok') return /tiktok\.com/i.test(link);
+  if (platform === 'threads') return /threads\.(com|net)/i.test(link);
+  return /instagram\.com/i.test(link);
+};
+
+interface PlatformSeedCreator {
+  profileLink?: string | null;
+  instagramProfileLink?: string | null;
+  tiktokProfileLink?: string | null;
+  threadsProfileLink?: string | null;
+  instagramUser?: { followers_count?: number | null } | null;
+  tiktokUser?: { follower_count?: number | null } | null;
+}
+
+export const seedCreatorPlatform = (creator: PlatformSeedCreator): PlatformType => {
+  const fromLinks: [string | null | undefined, PlatformType][] = [
+    [creator.tiktokProfileLink, 'tiktok'],
+    [creator.instagramProfileLink, 'instagram'],
+    [creator.threadsProfileLink, 'threads'],
+    [creator.profileLink, 'tiktok'],
+    [creator.profileLink, 'instagram'],
+    [creator.profileLink, 'threads'],
+  ];
+  const linked = fromLinks.find(([link, platform]) => linkIs(link, platform));
+  if (linked) return linked[1];
+
+  const ig = creator.instagramUser;
+  const tt = creator.tiktokUser;
+  const platforms: PlatformType[] = [];
+  if (ig || creator.instagramProfileLink) platforms.push('instagram');
+  if (tt || creator.tiktokProfileLink) platforms.push('tiktok');
+  if (creator.threadsProfileLink) platforms.push('threads');
+
+  if (!ig && tt && platforms.includes('tiktok')) return 'tiktok';
+  if (ig && tt && (tt.follower_count || 0) > (ig.followers_count || 0)) return 'tiktok';
+  return platforms[0] ?? DEFAULT_AGREEMENT_PLATFORM;
+};
+
+export const inferCreatorPlatform = async (
+  userId: string,
+  client: Prisma.TransactionClient | PrismaClient = prisma,
+): Promise<PlatformType | null> => {
+  const creator = await client.creator.findUnique({
+    where: { userId },
+    include: {
+      instagramUser: { select: { followers_count: true } },
+      tiktokUser: { select: { follower_count: true } },
+    },
+  });
+  return creator ? seedCreatorPlatform(creator) : null;
+};
 
 interface TierCalculationResult {
   followerCount: number;
@@ -252,7 +309,8 @@ export const getStoredCampaignTier = async (
  * The creator's live tier on the platform chosen at shortlisting, from the same numbers a master list
  * row shows (resolveRowTier in cc-frontend): the connected account, else the manual count for that
  * platform, else the pitch's own count, else the general manual count. A pitch with no platform
- * (a creator's own pitch, or an old row) is read as the default platform, as agreements do.
+ * (a creator's own pitch, or an old row) is read on the platform the pitch list shows it on
+ * (seedCreatorPlatform), and approval saves that platform on the shortlist.
  *
  * Rows show this tier until the client approves; approval saves it on ShortListedCreator, and from
  * then on agreements reuse the saved tier (see getStoredCampaignTier).
@@ -271,8 +329,7 @@ export const resolveLiveRowTier = async (
   if (!creator) throw new Error('Creator not found');
 
   const saved = pitch?.selectedPlatform;
-  const platform: PlatformType =
-    saved === 'tiktok' || saved === 'instagram' || saved === 'threads' ? saved : DEFAULT_AGREEMENT_PLATFORM;
+  const platform: PlatformType = isPlatform(saved) ? saved : seedCreatorPlatform(creator);
 
   // Threads has no connected account and no per-platform manual count.
   const platformCounts =
