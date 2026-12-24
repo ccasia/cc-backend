@@ -97,6 +97,7 @@ import { calculateAverageMetrics } from '@utils/averagingMetrics';
 import { resolveShortlistFollowerCount, shouldPersistShortlistFollowerCount } from '@utils/shortlistFollowerUtils';
 import { computeChanges, FieldMapping } from '@utils/campaignLogDiff';
 import { campaignHasClient, isClientUser } from '@utils/campaignFlow';
+import { includeSharedCampaign } from '@utils/sharedCampaign';
 import {
   CREATOR_CAMPAIGN_MEMBERSHIP_UPDATED_EVENT,
   createCreatorCampaignMembershipUpdatedPayload,
@@ -2872,88 +2873,81 @@ export const matchCampaignWithCreator = async (req: Request, res: Response) => {
     const country = await getCountry(req.ip as string);
     const blockedBrandIds = await getBlockedBrandIds(prisma, { userId: userid as string });
 
+    const where: Prisma.CampaignWhereInput = {
+      AND: [
+        { status: 'ACTIVE' },
+        {
+          ...(search && {
+            name: {
+              contains: search as string,
+              mode: 'insensitive',
+            },
+          }),
+        },
+        {
+          ...(country && {
+            campaignRequirement: {
+              countries: {
+                hasSome: [country],
+              },
+            },
+          }),
+        },
+        {
+          ...(blockedBrandIds.length > 0 && {
+            // "Blocked brand" is keyed off Company, not Brand — see blockedBrandService.ts.
+            companyId: { notIn: blockedBrandIds },
+          }),
+        },
+      ],
+    };
+
+    const include = {
+      campaignBrief: true,
+      campaignRequirement: true,
+      campaignTimeline: true,
+      brand: { include: { company: { include: { subscriptions: true } } } },
+      company: true,
+      pitch: true,
+      bookMarkCampaign: true,
+      shortlisted: {
+        select: {
+          id: true,
+          campaignId: true,
+          userId: true,
+          shortlisted_date: true,
+          isAgreementReady: true,
+          isCampaignDone: true,
+          ugcVideos: true,
+        },
+      },
+      logistics: {
+        include: {
+          reservationDetails: {
+            select: {
+              outlet: true,
+              creatorRemarks: true,
+            },
+          },
+        },
+      },
+      campaignAdmin: {
+        include: {
+          admin: {
+            include: {
+              user: true,
+            },
+          },
+        },
+      },
+      campaignLogs: true,
+    } satisfies Prisma.CampaignInclude;
+
     let campaigns = await prisma.campaign.findMany({
       take: Number(take),
-      ...(campaignId
-        ? {
-            cursor: { id: campaignId },
-          }
-        : {
-            ...(cursor && {
-              skip: 1,
-              cursor: {
-                id: campaignId ?? (cursor as string),
-              },
-            }),
-          }),
-      where: {
-        AND: [
-          { status: 'ACTIVE' },
-          {
-            ...(search && {
-              name: {
-                contains: search as string,
-                mode: 'insensitive',
-              },
-            }),
-          },
-          {
-            ...(country && {
-              campaignRequirement: {
-                countries: {
-                  hasSome: [country],
-                },
-              },
-            }),
-          },
-          {
-            ...(blockedBrandIds.length > 0 && {
-              // "Blocked brand" is keyed off Company, not Brand — see blockedBrandService.ts.
-              companyId: { notIn: blockedBrandIds },
-            }),
-          },
-        ],
-      },
-      include: {
-        campaignBrief: true,
-        campaignRequirement: true,
-        campaignTimeline: true,
-        brand: { include: { company: { include: { subscriptions: true } } } },
-        company: true,
-        pitch: true,
-        bookMarkCampaign: true,
-        shortlisted: {
-          select: {
-            id: true,
-            campaignId: true,
-            userId: true,
-            shortlisted_date: true,
-            isAgreementReady: true,
-            isCampaignDone: true,
-            ugcVideos: true,
-          },
-        },
-        logistics: {
-          include: {
-            reservationDetails: {
-              select: {
-                outlet: true,
-                creatorRemarks: true,
-              },
-            },
-          },
-        },
-        campaignAdmin: {
-          include: {
-            admin: {
-              include: {
-                user: true,
-              },
-            },
-          },
-        },
-        campaignLogs: true,
-      },
+      ...(cursor && { skip: 1, cursor: { id: cursor as string } }),
+      where,
+      include,
       orderBy: {
         createdAt: 'desc',
       },
@@ -2978,22 +2972,26 @@ export const matchCampaignWithCreator = async (req: Request, res: Response) => {
 
     const beforeCountryFilter = campaigns.length;
 
-    if (process.env.NODE_ENV !== 'development') {
-      campaigns = campaigns.filter((campaign) => {
-        if (!campaign.campaignRequirement?.country) {
-          console.log(`Campaign "${campaign.name}" has NO country requirement - INCLUDED`);
-          return campaign;
-        }
+    const isAvailableInCountry = (campaign: (typeof campaigns)[number]) => {
+      if (!campaign.campaignRequirement?.country) {
+        console.log(`Campaign "${campaign.name}" has NO country requirement - INCLUDED`);
+        return true;
+      }
 
-        const hasMatchingCountry = campaign.campaignRequirement.countries.some(
-          (a) => a.toLowerCase() === country?.toLowerCase(),
-        );
-        console.log(
-          `Campaign "${campaign.name}" | Required countries: [${campaign.campaignRequirement.countries.join(', ')}] | Match: ${hasMatchingCountry ? '✅' : '❌'}`,
-        );
-        return hasMatchingCountry;
-        // return campaign.campaignRequirement.country.toLocaleLowerCase() === country?.toLowerCase();
-      });
+      const hasMatchingCountry = campaign.campaignRequirement.countries.some(
+        (a) => a.toLowerCase() === country?.toLowerCase(),
+      );
+      console.log(
+        `Campaign "${campaign.name}" | Required countries: [${campaign.campaignRequirement.countries.join(', ')}] | Match: ${hasMatchingCountry ? '✅' : '❌'}`,
+      );
+      return hasMatchingCountry;
+      // return campaign.campaignRequirement.country.toLocaleLowerCase() === country?.toLowerCase();
+    };
+
+    const skipCountryFilter = process.env.NODE_ENV === 'development';
+
+    if (!skipCountryFilter) {
+      campaigns = campaigns.filter(isAvailableInCountry);
       console.log(
         '✅ After country filter:',
         campaigns.length,
@@ -3004,6 +3002,20 @@ export const matchCampaignWithCreator = async (req: Request, res: Response) => {
     } else {
       console.log('⚠️ Development mode - SKIPPING country filter');
     }
+
+    const hasNextPage = originalFetchedCount === Number(take);
+
+    const lastCursor = hasNextPage && campaigns.length > 0 ? campaigns[campaigns.length - 1]?.id : null;
+
+    campaigns = await includeSharedCampaign({
+      campaigns,
+      cursor: cursor as string,
+      sharedCampaignId: campaignId,
+      findShared: async () => {
+        const shared = await prisma.campaign.findFirst({ where: { AND: [where, { id: campaignId }] }, include });
+        return shared && (skipCountryFilter || isAvailableInCountry(shared)) ? shared : null;
+      },
+    });
 
     const calculateInterestMatchingPercentage = (creatorInterests: Interest[], creatorPerona: []) => {
       const totalInterests = creatorPerona?.length || 0;
@@ -3103,13 +3115,6 @@ export const matchCampaignWithCreator = async (req: Request, res: Response) => {
     });
 
     const sortedMatchedCampaigns = matchedCampaignWithPercentage;
-
-    const hasNextPage = originalFetchedCount === Number(take);
-
-    const lastCursor =
-      hasNextPage && sortedMatchedCampaigns.length > 0
-        ? sortedMatchedCampaigns[sortedMatchedCampaigns.length - 1]?.id
-        : null;
 
     const data = {
       data: {
@@ -12982,69 +12987,56 @@ export const getCampaignsForPublic = async (req: Request, res: Response) => {
   const campaignId = req.query?.campaignId as string;
 
   try {
-    const campaigns = await prisma.campaign.findMany({
-      take: Number(take),
-      // ...(cursor && {
-      //   skip: 1,
-      //   cursor: {
-      //     id: campaignId ?? (cursor as string),
-      //   },
-      // }),
-      ...(campaignId
-        ? {
-            cursor: { id: campaignId }, // start after this ID
-          }
-        : {
-            ...(cursor && {
-              skip: 1,
-              cursor: {
-                id: campaignId ?? (cursor as string),
-              },
-            }),
+    const where: Prisma.CampaignWhereInput = {
+      AND: [
+        { status: 'ACTIVE' },
+        {
+          ...(search && {
+            name: {
+              contains: search as string,
+              mode: 'insensitive',
+            },
           }),
-      where: {
-        AND: [
-          { status: 'ACTIVE' },
-          {
-            ...(search && {
-              name: {
-                contains: search as string,
-                mode: 'insensitive',
-              },
-            }),
-          },
-        ],
-      },
-      include: {
-        campaignBrief: true,
-        campaignRequirement: true,
-        campaignTimeline: true,
-        brand: { include: { company: { include: { subscriptions: true } } } },
-        company: true,
-        pitch: true,
-        bookMarkCampaign: true,
-        shortlisted: {
-          select: {
-            id: true,
-            campaignId: true,
-            userId: true,
-            shortlisted_date: true,
-            isAgreementReady: true,
-            isCampaignDone: true,
-            ugcVideos: true,
-          },
         },
-        logistics: {
-          include: {
-            reservationDetails: {
-              select: {
-                outlet: true,
-                creatorRemarks: true,
-              },
+      ],
+    };
+
+    const include = {
+      campaignBrief: true,
+      campaignRequirement: true,
+      campaignTimeline: true,
+      brand: { include: { company: { include: { subscriptions: true } } } },
+      company: true,
+      pitch: true,
+      bookMarkCampaign: true,
+      shortlisted: {
+        select: {
+          id: true,
+          campaignId: true,
+          userId: true,
+          shortlisted_date: true,
+          isAgreementReady: true,
+          isCampaignDone: true,
+          ugcVideos: true,
+        },
+      },
+      logistics: {
+        include: {
+          reservationDetails: {
+            select: {
+              outlet: true,
+              creatorRemarks: true,
             },
           },
         },
       },
+    } satisfies Prisma.CampaignInclude;
+
+    const campaigns = await prisma.campaign.findMany({
+      take: Number(take),
+      ...(cursor && { skip: 1, cursor: { id: cursor as string } }),
+      where,
+      include,
       orderBy: {
         createdAt: 'desc',
       },
@@ -13076,7 +13068,12 @@ export const getCampaignsForPublic = async (req: Request, res: Response) => {
 
     const data = {
       data: {
-        campaigns: campaigns,
+        campaigns: await includeSharedCampaign({
+          campaigns,
+          cursor: cursor as string,
+          sharedCampaignId: campaignId,
+          findShared: () => prisma.campaign.findFirst({ where: { AND: [where, { id: campaignId }] }, include }),
+        }),
       },
       metaData: {
         lastCursor,
